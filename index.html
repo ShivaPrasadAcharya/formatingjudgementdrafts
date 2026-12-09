@@ -69,7 +69,7 @@ h2{font-size:12px;font-weight:600;margin:0;color:var(--mut);letter-spacing:.04em
 </section>
 <section class="panel">
  <div class="ph"><h2>Output preview</h2><label class="ck" title="Show the numbers as they will appear in the downloaded file"><input type="checkbox" id="shownum" checked> Show numbering in preview</label><span class="clr"><button type="button" id="u2" title="Undo the last change (up to 12)" disabled>↶ Undo</button><button type="button" id="r2" title="Redo the change you undid" disabled>↷ Redo</button></span><span class="clr" title="Select any text in the preview, then press a colour">Colour selected text <button type="button" id="cr" title="Colour the selected text red"><span class="sw r"></span></button><button type="button" id="cb" title="Colour the selected text black (default colour)"><span class="sw k"></span></button></span><span class="note"><b>Click inside a paragraph</b> to place the cursor and edit (Enter = done, Esc = cancel). Hover a paragraph: ◀ ▶ change its level · # numbering on/off · ⇡ merge up · ✂ split at the cursor · red / black squares colour the selected text · ✎ edit all (or double-click). Put <b>#</b> at the start of a line in your file for an unnumbered paragraph, <b>*</b> / <b>**</b> / <b>***</b> to set its level.</span></div>
- <p class="note" id="origHint" hidden>Click text to edit. Hover a paragraph to promote or demote it. Download .docx preserves the original Word layout and footnotes.</p>
+ <p class="note" id="origHint" hidden>Hover over a paragraph for its tools. Click in the text before splitting, or select text before choosing a colour. Use ✎ or double-click to edit. Download .docx preserves the original Word layout and footnotes.</p>
  <p class="stats" id="stats"></p><ul class="chk" id="chk"></ul>
  <div id="out"></div>
 </section>
@@ -323,26 +323,216 @@ const originalMode = (() => {
     }
     const [doc, numbering, styles, notes] = await Promise.all(['document','numbering','styles','footnotes'].map(xml));
     if (!all(doc,'body').length) throw Error('This Word document format is unsupported.');
-    return {doc, nums:byId(numbering,'num','numId'), abstracts:byId(numbering,'abstractNum','abstractNumId'),
-      styles:byId(styles,'style','styleId'), notes:byId(notes,'footnote','id'), edits:new Map(), undo:[], redo:[]};
+    return {doc, numbering, nums:byId(numbering,'num','numId'), abstracts:byId(numbering,'abstractNum','abstractNumId'),
+      styles:byId(styles,'style','styleId'), notes:byId(notes,'footnote','id'), off:new Map(), changed:false, undo:[], redo:[]};
   }
-  function history() {
-    for (const id of ['undo','u2']) $(id).disabled = !model?.undo.length;
-    $('r2').disabled = !model?.redo.length;
-    $('reset').disabled = !model?.edits.size;
+  const serialize = node => node ? new XMLSerializer().serializeToString(node) : '';
+  const parseXml = text => text ? new DOMParser().parseFromString(text,'application/xml') : null;
+  const word = (doc,tag) => doc.createElementNS(W,'w:'+tag);
+  const val = (el,v) => el.setAttributeNS(W,'w:val',String(v));
+  const trackedText = new Map();
+  function snapshot(){
+    const ps=all(model.doc,'p');
+    return {doc:serialize(model.doc), numbering:serialize(model.numbering),
+      off:ps.map((p,i)=>model.off.has(p)?[i,model.off.get(p)]:null).filter(Boolean)};
   }
-  function change(node, value, original) {
-    const before = model.edits.get(node) ?? original;
-    if (before === value) return;
-    model.undo.push({node,before,value,original});
-    if (model.undo.length > 12) model.undo.shift();
-    model.redo = [];
-    assign(node,value,original);
+  function restore(state){
+    model.doc=parseXml(state.doc);model.numbering=parseXml(state.numbering);
+    model.nums=byId(model.numbering,'num','numId');model.abstracts=byId(model.numbering,'abstractNum','abstractNumId');
+    const ps=all(model.doc,'p');model.off=new Map(state.off.map(([i,v])=>[ps[i],v]));
   }
-  function assign(node,value,original) {
-    if (value === original) model.edits.delete(node);
-    else model.edits.set(node,value);
-    history();
+  function history(){
+    for(const id of ['undo','u2'])$(id).disabled=!model?.undo.length;
+    $('r2').disabled=!model?.redo.length;
+    $('reset').disabled=!model || !model.changed;
+  }
+  function mutate(fn){
+    const before=snapshot();
+    try{
+      fn();
+      const after=snapshot();
+      if(before.doc!==after.doc || before.numbering!==after.numbering){
+        model.undo.push(before);if(model.undo.length>12)model.undo.shift();
+        model.redo=[];model.changed=after.doc!==model.initial.doc || after.numbering!==model.initial.numbering;
+      }
+      draw();
+    }catch(e){restore(before);draw();$('msg').textContent=e.message}
+  }
+  function setText(t,s){
+    t.textContent=s;
+    if(/^\s|\s$/.test(s))t.setAttributeNS('http://www.w3.org/XML/1998/namespace','xml:space','preserve');
+  }
+  function pProps(p){return ensure(p,'pPr',Array.from(p.children,c=>c.localName))}
+  const afterNum='suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange'.split(' ');
+  function numProps(p){return ensure(pProps(p),'numPr',afterNum)}
+  function level(p,delta){
+    const info=paragraph(p);
+    if(info.numbered){
+      const next=info.base+delta;if(!info.definition(next))return;
+      val(ensure(numProps(p),'ilvl',['numId','numberingChange','ins']),next);
+      const ind=child(pProps(p),'ind');
+      if(ind)for(const k of ['left','start','leftChars','startChars','hanging','firstLine','hangingChars','firstLineChars'])ind.removeAttributeNS(W,k);
+    }else{
+      const ind=ensure(pProps(p),'ind',afterNum.slice(afterNum.indexOf('ind')+1));
+      ind.removeAttributeNS(W,'leftChars');ind.removeAttributeNS(W,'startChars');
+      ind.setAttributeNS(W,attr(ind,'start')!==null?'w:start':'w:left',String(Math.max(0,info.indent+delta*360)));
+    }
+  }
+  function newList(){
+    if(!model.numbering) model.numbering=parseXml('<w:numbering xmlns:w="'+W+'"/>');
+    const d=model.numbering,root=d.documentElement;
+    const fresh=(map,min)=>String(Math.max(min-1,...Array.from(map.keys(),Number).filter(Number.isFinite))+1);
+    const aid=fresh(model.abstracts,0),nid=fresh(model.nums,1);
+    const abs=word(d,'abstractNum');abs.setAttributeNS(W,'w:abstractNumId',aid);
+    val(ensure(abs,'multiLevelType',[]),'multilevel');
+    for(let i=0;i<9;i++){
+      const lvl=word(d,'lvl');abs.appendChild(lvl);lvl.setAttributeNS(W,'w:ilvl',String(i));
+      val(ensure(lvl,'start',[]),1);val(ensure(lvl,'numFmt',[]),'hindiNumbers');
+      val(ensure(lvl,'lvlText',[]),Array.from({length:i+1},(_,j)=>'%'+(j+1)).join('.')+'.');
+      const ind=ensure(pProps(lvl),'ind',[]);
+      // Paragraph properties follow the level label in a numbering definition.
+      lvl.appendChild(ind.parentNode);
+      ind.setAttributeNS(W,'w:left',String(360*(i+1)));ind.setAttributeNS(W,'w:hanging','360');
+    }
+    root.insertBefore(abs,child(root,'num')||child(root,'numIdMacAtCleanup')||null);
+    const num=word(d,'num');num.setAttributeNS(W,'w:numId',nid);
+    val(ensure(num,'abstractNumId',[]),aid);
+    root.insertBefore(num,child(root,'numIdMacAtCleanup')||null);
+    model.nums.set(nid,num);model.abstracts.set(aid,abs);
+    return nid;
+  }
+  function toggle(p){
+    const info=paragraph(p),pr=pProps(p);
+    if(info.numbered){
+      model.off.set(p,serialize(child(pr,'numPr')));
+      val(ensure(numProps(p),'numId',['numberingChange','ins']),0);
+    }else if(model.off.has(p)){
+      const saved=parseXml(model.off.get(p));child(pr,'numPr')?.remove();
+      if(saved){const slot=numProps(p);pr.replaceChild(model.doc.importNode(saved.documentElement,true),slot)}
+      model.off.delete(p);
+    }else{
+      const prev=p.previousElementSibling,next=p.nextElementSibling;
+      const neighbour=[prev,next].filter(n=>n?.namespaceURI===W && n.localName==='p').map(paragraph).find(x=>x.numbered);
+      const np=numProps(p);val(ensure(np,'ilvl',['numId','numberingChange','ins']),neighbour?.base??0);
+      val(ensure(np,'numId',['numberingChange','ins']),neighbour?.id??newList());
+    }
+  }
+  // Move right-hand siblings into a sibling shell. Only formatting is copied.
+  function divide(el,first,prop){
+    const right=el.cloneNode(false),fmt=child(el,prop);
+    if(fmt)right.appendChild(fmt.cloneNode(true));
+    while(first){const next=first.nextSibling;right.appendChild(first);first=next}
+    el.parentNode.insertBefore(right,el.nextSibling);return right;
+  }
+  function cutRun(t,k){
+    const r=t.parentElement;
+    if(r.localName!=='r')throw Error('Place the cursor in ordinary Word text.');
+    let first=t;
+    if(k>0 && k<t.textContent.length){
+      first=t.cloneNode(false);const s=t.textContent;setText(first,s.slice(k));setText(t,s.slice(0,k));r.insertBefore(first,t.nextSibling);
+    }else if(k===t.textContent.length)first=t.nextSibling;
+    return divide(r,first,'rPr');
+  }
+  function split(p,t,k){
+    let r=t.parentElement;
+    while(r.parentElement!==p){
+      if(r.parentElement?.localName!=='hyperlink')throw Error('Place the cursor outside the Word field or content control to split.');
+      r=r.parentElement;
+    }
+    let right=cutRun(t,k);
+    while(right.parentElement!==p)right=divide(right.parentElement,right,'');
+    const tail=divide(p,right,'pPr');
+    for(const a of Array.from(tail.attributes))if(['paraId','textId'].includes(a.localName))tail.removeAttributeNS(a.namespaceURI,a.localName);
+    const oldPr=child(p,'pPr'),newPr=child(tail,'pPr');
+    child(oldPr,'sectPr')?.remove();child(newPr,'pPrChange')?.remove();
+    if(model.off.has(p))model.off.set(tail,model.off.get(p));
+  }
+  function previous(p){
+    const prev=p.previousElementSibling;
+    return prev?.namespaceURI===W && prev.localName==='p' && !child(child(prev,'pPr'),'sectPr')?prev:null;
+  }
+  function merge(p){
+    const prev=previous(p);if(!prev)return;
+    const a=all(prev,'t').at(-1)?.textContent||'',b=all(p,'t')[0]?.textContent||'';
+    if(a && b && !/\s$/.test(a) && !/^\s/.test(b)){
+      const r=word(model.doc,'r'),t=word(model.doc,'t');setText(t,' ');r.appendChild(t);prev.appendChild(r);
+    }
+    const pr=child(p,'pPr'),section=child(pr,'sectPr');
+    if(section)pProps(prev).insertBefore(section,child(pProps(prev),'pPrChange')||null);
+    for(const n of Array.from(p.childNodes))if(n!==pr)prev.appendChild(n);
+    p.remove();model.off.delete(p);
+  }
+  function paint(t,a,b,hex){
+    if(a>=b)return;
+    if(b<t.textContent.length || t.nextSibling)cutRun(t,b);
+    const colored=cutRun(t,a),pr=ensure(colored,'rPr',Array.from(colored.children,c=>c.localName));
+    const c=ensure(pr,'color','spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath rPrChange'.split(' '));
+    for(const key of ['themeColor','themeShade','themeTint'])c.removeAttributeNS(W,key);
+    val(c,hex);
+  }
+  function rangeNow(){
+    const sel=getSelection();return sel.rangeCount?sel.getRangeAt(0):null;
+  }
+  function colorSelection(hex,row){
+    const r=rangeNow(),parts=[];
+    for(const [span,t] of trackedText){
+      if(!r || r.collapsed || !r.intersectsNode(span))continue;
+      const text=span.firstChild;if(!text)continue;
+      const a=r.startContainer===text?r.startOffset:0,b=r.endContainer===text?r.endOffset:text.length;
+      if(a<b)parts.push({t,a,b,span});
+    }
+    if(!parts.length || (row && !parts.some(part=>row.contains(part.span)))){
+      $('msg').textContent='Select the text to colour first.';return;
+    }
+    mutate(()=>parts.reverse().forEach(({t,a,b})=>paint(t,a,b,hex)));
+  }
+  function splitAt(p,row){
+    const r=rangeNow();
+    for(const [span,t] of trackedText){
+      if(r?.collapsed && row.contains(span) && span.contains(r.startContainer)){
+        const k=r.startContainer===span?(r.startOffset?t.textContent.length:0):r.startOffset;
+        mutate(()=>split(p,t,k));return;
+      }
+    }
+    $('msg').textContent='Click in the paragraph text to place the cursor, then click ✂.';
+  }
+  function editParagraph(p){
+    const dialog=document.createElement('dialog'),form=document.createElement('form');
+    form.method='dialog';dialog.append(form);
+    const label=document.createElement('label');label.textContent='Edit paragraph';form.append(label);
+    const area=document.createElement('textarea');label.append(area);
+    area.style.cssText='display:block;width:min(72vw,48rem);height:9em;font:inherit';
+    const nodes=all(p,'t').filter(n=>ancestor(n,'p')===p && !ancestor(n,'del'));
+    const values=nodes.map(n=>n.textContent);area.value=values.join('');
+    // Update run boundaries on each input so untouched runs keep their formatting.
+    let last=area.value;
+    area.oninput=()=>{
+      const now=area.value;let a=0,b=0;
+      while(a<last.length && a<now.length && last[a]===now[a])a++;
+      while(b<last.length-a && b<now.length-a && last[last.length-1-b]===now[now.length-1-b])b++;
+      let pos=0,insert=now.slice(a,now.length-b),placed=false;
+      for(let i=0;i<values.length;i++){
+        const v=values[i],end=pos+v.length;
+        if(end>=a && pos<=last.length-b){
+          const prefix=v.slice(0,Math.max(0,a-pos)),suffix=v.slice(Math.max(0,last.length-b-pos));
+          values[i]=prefix+(placed?'':insert)+suffix;placed=true;
+        }
+        pos=end;
+      }
+      if(!placed)values.push(insert);
+      last=now;
+    };
+    for(const text of ['Save','Cancel']){
+      const b=document.createElement('button');b.type='submit';b.textContent=b.value=text;form.append(b);
+    }
+    dialog.onclose=()=>{
+      if(dialog.returnValue==='Save')mutate(()=>{
+        if(!nodes.length && values.join('')){const r=word(model.doc,'r');p.appendChild(r);const t=word(model.doc,'t');r.appendChild(t);nodes.push(t)}
+        nodes.forEach((n,i)=>{const s=(values[i]||'').replace(/[\r\n]+/g,' ');if(n.textContent!==s)setText(n,s)});
+      });
+      dialog.remove();
+    };
+    document.body.append(dialog);dialog.showModal();area.focus();area.select();
   }
   function paragraph(p) {
     const props = [child(p,'pPr')], seen = new Set();
@@ -401,12 +591,14 @@ const originalMode = (() => {
       out.textContent=file ? (error || 'Reading original document…') : 'Upload a .docx file to preview its original paragraphs.';
       return;
     }
+    trackedText.clear();
+    for(const id of ['cr','cb'])$(id).disabled=false;
     const counters=new Map(), rows=document.createDocumentFragment(), usedNotes=new Set();
     for(const p of all(model.doc,'p')){
       const row=document.createElement('div'), info=paragraph(p);
       row.className='ed'; row.style.whiteSpace='pre-wrap'; row.style.minHeight='1em';
       const base=info.numbered?info.base:info.indent;
-      const value=model.edits.get(p) ?? base;
+      const value=base;
       const pr=child(p,'pPr'), levelPr=child(info.definition(value),'pPr');
       const indent=info.numbered?Number((value===base?info.left(pr):null) ?? info.left(levelPr) ?? (value+1)*360):value;
       row.style.marginInlineStart=(indent/20)+'pt';
@@ -430,27 +622,57 @@ const originalMode = (() => {
         else if(['br','cr'].includes(n.localName))row.append(document.createElement('br'));
         else if(n.localName==='t'){
           const span=document.createElement('span'), rp=child(n.parentNode,'rPr');
-          span.contentEditable='plaintext-only'; span.spellcheck=false;
-          span.textContent=model.edits.get(n) ?? n.textContent;
+          span.className='original-text';trackedText.set(span,n);
+          span.textContent=n.textContent;
           span.style.minWidth='1px';span.style.display=span.textContent?'inline':'inline-block';
           const on=tag=>child(rp,tag) && !['0','off','false','none'].includes(attr(child(rp,tag)));
           if(on('b'))span.style.fontWeight='bold';
           if(on('i'))span.style.fontStyle='italic';
           if(on('u'))span.style.textDecoration='underline';
           const color=attr(child(rp,'color'));if(/^[a-f\d]{6}$/i.test(color))span.style.color='#'+color;
-          span.onkeydown=e=>{if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();if(e.key==='Escape')span.textContent=model.edits.get(n)??n.textContent;span.blur()}};
-          span.onpaste=e=>{e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain').replace(/[\r\n]+/g,' '))};
-          span.onblur=()=>change(n,span.textContent,n.textContent);
+          span.onclick=()=>{
+            const selection=getSelection();
+            if(!selection.isCollapsed || span.isContentEditable || !selection.rangeCount)return;
+            const caret=selection.getRangeAt(0).cloneRange();if(!span.contains(caret.startContainer))return;
+            span.contentEditable='plaintext-only';span.focus();selection.removeAllRanges();selection.addRange(caret);
+            let before=null,initialText=n.textContent;
+            span.oninput=()=>{
+              if(!before){
+                before=snapshot();model.undo.push(before);if(model.undo.length>12)model.undo.shift();model.redo=[];
+              }
+              setText(n,span.textContent);model.changed=true;history();
+            };
+            span.onkeydown=e=>{
+              if(e.key==='Enter'||e.key==='Escape'){
+                e.preventDefault();
+                if(e.key==='Escape' && before){span.textContent=initialText;model.undo.pop();restore(before);model.changed=before.doc!==model.initial.doc || before.numbering!==model.initial.numbering;draw()}
+                else span.blur();
+              }
+            };
+            span.onpaste=e=>{e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain').replace(/[\r\n]+/g,' '))};
+            span.onblur=()=>{span.removeAttribute('contenteditable');span.oninput=null;span.onkeydown=null};
+          };
           row.append(span);
         }
       }
       const ctl=document.createElement('span');ctl.className='ctl';
-      for(const [label,delta,title] of [['◀',-1,'Promote'],['▶',1,'Demote']]){
-        const b=document.createElement('button'); b.textContent=label;b.title=title;
-        const next=info.numbered?value+delta:Math.max(0,value+delta*360);
-        b.disabled=next===value || (info.numbered && (next<0 || next>8 || !info.definition(next)));
-        b.onclick=()=>{change(p,next,base);draw()};ctl.append(b);
+      function button(text,title,action,disabled=false,swatch=''){
+        const b=document.createElement('button');b.type='button';b.title=title;b.setAttribute('aria-label',title);
+        if(swatch){const chip=document.createElement('span');chip.className='sw '+swatch;b.append(chip)}
+        else b.textContent=text;
+        b.disabled=disabled;b.onmousedown=e=>e.preventDefault();b.onclick=action;ctl.append(b);
       }
+      for(const [label,delta,title] of [['◀',-1,'Promote'],['▶',1,'Demote']]){
+        const blocked=info.numbered?!info.definition(value+delta):delta<0 && value<=0;
+        button(label,title,()=>mutate(()=>level(p,delta)),blocked);
+      }
+      button('#','Numbering on / off for this paragraph',()=>mutate(()=>toggle(p)));
+      button('⇡','Merge into the previous paragraph',()=>mutate(()=>merge(p)),!previous(p));
+      button('✂','Split this paragraph at the cursor',()=>splitAt(p,row));
+      button('','Colour selected text red',()=>colorSelection('FF0000',row),false,'r');
+      button('','Colour selected text black',()=>colorSelection('000000',row),false,'k');
+      button('✎','Edit paragraph text',()=>editParagraph(p));
+      row.ondblclick=e=>{if(!ctl.contains(e.target))editParagraph(p)};
       row.append(ctl);rows.append(row);
     }
     if(usedNotes.size){
@@ -467,7 +689,7 @@ const originalMode = (() => {
     if(!active())return false;
     if(file && !pending){
       const token=session;
-      pending=read(file).then(m=>{if(token===session)model=m}).catch(e=>{if(token===session)error=e.message}).finally(()=>{if(token===session && active())draw()});
+      pending=read(file).then(m=>{if(token===session){model=m;model.initial=snapshot()}}).catch(e=>{if(token===session)error=e.message}).finally(()=>{if(token===session && active())draw()});
     }
     draw();return true;
   }
@@ -478,44 +700,50 @@ const originalMode = (() => {
   }
   async function download(){
     const name=file.name.replace(/\.docx$/i,'')+'-edited.docx';
-    if(!model.edits.size){save(file,name);return}
-    const copy=model.doc.cloneNode(true), pendingEdits=new Map(model.edits);
-    for(const tag of ['t','p']){
-      const originals=all(model.doc,tag), clones=all(copy,tag);
-      originals.forEach((n,i)=>{
-        if(!pendingEdits.has(n))return;
-        const target=clones[i],value=pendingEdits.get(n);
-        if(tag==='t'){target.textContent=value;if(/^\s|\s$/.test(value))target.setAttributeNS('http://www.w3.org/XML/1998/namespace','xml:space','preserve');return}
-        const pr=ensure(target,'pPr',Array.from(target.children,x=>x.localName));
-        if(paragraph(n).numbered){
-          const num=ensure(pr,'numPr','suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange'.split(' '));
-          ensure(num,'ilvl',['numId','numberingChange','ins']).setAttributeNS(W,'w:val',String(value));
-          // An explicit paragraph indent overrides the list level in Word.
-          const ind=child(pr,'ind');
-          if(ind)for(const k of ['left','start','leftChars','startChars','hanging','firstLine','hangingChars','firstLineChars'])ind.removeAttributeNS(W,k);
-        }else{
-          const ind=ensure(pr,'ind','contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange'.split(' '));
-          ind.removeAttributeNS(W,'leftChars');ind.removeAttributeNS(W,'startChars');
-          ind.setAttributeNS(W,attr(ind,'start')!==null?'w:start':'w:left',String(value));
-        }
-      });
-    }
+    const state=snapshot(),initial=model.initial;
+    if(state.doc===initial.doc && state.numbering===initial.numbering){save(file,name);return}
     const zip=await JSZip.loadAsync(file);
-    zip.file('word/document.xml',new XMLSerializer().serializeToString(copy));
+    if(state.doc!==initial.doc)zip.file('word/document.xml',state.doc);
+    if(state.numbering!==initial.numbering){
+      zip.file('word/numbering.xml',state.numbering);
+      if(!initial.numbering){
+        const ctPath='[Content_Types].xml',relPath='word/_rels/document.xml.rels';
+        const ct=parseXml(await zip.file(ctPath).async('string'));
+        const relFile=zip.file(relPath);
+        const rel=relFile?parseXml(await relFile.async('string')):parseXml('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>');
+        const relType='http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering';
+        const existing=Array.from(rel.documentElement.children).find(n=>n.getAttribute('Type')===relType);
+        if(existing && !['numbering.xml','/word/numbering.xml'].includes(existing.getAttribute('Target')))throw Error('This file uses a custom numbering part. Save a fresh .docx copy in Word before adding a new list.');
+        if(!existing){
+          const n=rel.createElementNS(rel.documentElement.namespaceURI,'Relationship');
+          const ids=new Set(Array.from(rel.documentElement.children,c=>c.getAttribute('Id')));
+          let i=1;while(ids.has('rId'+i))i++;
+          n.setAttribute('Id','rId'+i);n.setAttribute('Type',relType);n.setAttribute('Target','numbering.xml');
+          rel.documentElement.appendChild(n);zip.file(relPath,serialize(rel));
+        }
+        if(!Array.from(ct.documentElement.children).some(n=>n.getAttribute('PartName')==='/word/numbering.xml')){
+          const n=ct.createElementNS(ct.documentElement.namespaceURI,'Override');
+          n.setAttribute('PartName','/word/numbering.xml');n.setAttribute('ContentType','application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml');
+          ct.documentElement.appendChild(n);zip.file(ctPath,serialize(ct));
+        }
+      }
+    }
     save(await zip.generateAsync({type:'blob',compression:'DEFLATE',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),name);
   }
   document.addEventListener('click',e=>{
     if(!active())return;
     const id=e.target.closest('button')?.id;
-    if(!['dl','undo','u2','r2','reset'].includes(id))return;
+    if(!['dl','undo','u2','r2','reset','cr','cb'].includes(id))return;
     e.stopImmediatePropagation();
     if(!model)return;
     if(id==='dl'){download().catch(e=>$('msg').textContent=e.message);return}
-    if(id==='reset'){model.edits.clear();model.redo=[];model.undo=[]}
-    else {
-      const redo=id==='r2', from=redo?model.redo:model.undo, to=redo?model.undo:model.redo, op=from.pop();
-      if(op){assign(op.node,redo?op.value:op.before,op.original);to.push(op)}
+    if(id==='cb'||id==='cr'){colorSelection(id==='cr'?'FF0000':'000000');return}
+    if(id==='reset'){restore(model.initial);model.redo=[];model.undo=[]}
+    else{
+      const redo=id==='r2',from=redo?model.redo:model.undo,to=redo?model.undo:model.redo;
+      if(from.length){to.push(snapshot());restore(from.pop())}
     }
+    model.changed=serialize(model.doc)!==model.initial.doc || serialize(model.numbering)!==model.initial.numbering;
     draw();
   },true);
   return {source,runView};
