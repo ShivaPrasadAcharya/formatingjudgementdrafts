@@ -55,7 +55,7 @@ h2{font-size:12px;font-weight:600;margin:0;color:var(--mut);letter-spacing:.04em
  <label class="drop" id="drop" for="f"><b>Drop a draft here</b> or click to choose a file<br><span class="note">.docx · .doc · .rtf · .txt</span><input type="file" id="f" class="vh" accept=".docx,.doc,.rtf,.txt"></label>
  <div class="controls">
   <div class="field w2"><label for="rec">Recent files</label><select id="rec"><option value="">Recent files (none)</option></select></div>
-  <div class="field w2"><label for="mode">Numbering</label><select id="mode"><option value="auto">Numbering: auto-detect</option><option value="sections">Sections: 1 / 1.1, 1.2 …</option><option value="flat">Paragraphs only: 1, 2, 3 … (section headings not numbered)</option><option value="all">Irrespective: continuous 1, 2, 3 … (no heading search)</option></select></div>
+  <div class="field w2"><label for="mode">Numbering</label><select id="mode"><option value="original">AS ORIGINAL</option><option value="auto" selected>Numbering: auto-detect</option><option value="sections">Sections: 1 / 1.1, 1.2 …</option><option value="flat">Paragraphs only: 1, 2, 3 … (section headings not numbered)</option><option value="all">Irrespective: continuous 1, 2, 3 … (no heading search)</option></select></div>
   <div class="field"><label for="font">Font</label><select id="font"><option>Kalimati</option><option>Nirmala UI</option><option>Mangal</option><option>Arial Unicode MS</option></select></div>
   <div class="field"><label for="nfont">Number font</label><select id="nfont" title="Font for paragraph numbers"><option>Fontasy Himali</option><option>Kalimati</option><option>Nirmala UI</option><option>Mangal</option></select></div>
   <div class="field"><label for="size">Size</label><select id="size"><option value="13">13 pt</option><option value="11">11 pt</option><option value="12">12 pt</option><option value="14">14 pt</option><option value="16">16 pt</option></select></div>
@@ -69,6 +69,7 @@ h2{font-size:12px;font-weight:600;margin:0;color:var(--mut);letter-spacing:.04em
 </section>
 <section class="panel">
  <div class="ph"><h2>Output preview</h2><label class="ck" title="Show the numbers as they will appear in the downloaded file"><input type="checkbox" id="shownum" checked> Show numbering in preview</label><span class="clr"><button type="button" id="u2" title="Undo the last change (up to 12)" disabled>↶ Undo</button><button type="button" id="r2" title="Redo the change you undid" disabled>↷ Redo</button></span><span class="clr" title="Select any text in the preview, then press a colour">Colour selected text <button type="button" id="cr" title="Colour the selected text red"><span class="sw r"></span></button><button type="button" id="cb" title="Colour the selected text black (default colour)"><span class="sw k"></span></button></span><span class="note"><b>Click inside a paragraph</b> to place the cursor and edit (Enter = done, Esc = cancel). Hover a paragraph: ◀ ▶ change its level · # numbering on/off · ⇡ merge up · ✂ split at the cursor · red / black squares colour the selected text · ✎ edit all (or double-click). Put <b>#</b> at the start of a line in your file for an unnumbered paragraph, <b>*</b> / <b>**</b> / <b>***</b> to set its level.</span></div>
+ <p class="note" id="origHint" hidden>Click text to edit. Hover a paragraph to promote or demote it. Download .docx preserves the original Word layout and footnotes.</p>
  <p class="stats" id="stats"></p><ul class="chk" id="chk"></ul>
  <div id="out"></div>
 </section>
@@ -291,7 +292,243 @@ const setSource=t=>{LN=lines(t);ORIGLN=[...LN];HIST=[];PAINT=[];REDO=[]},snap=()
 function updBtn(){$('undo').disabled=$('u2').disabled=!HIST.length;$('r2').disabled=!REDO.length;$('reset').disabled=!LN.length||(LN.join('\n')===ORIGLN.join('\n')&&!PAINT.length)}
 function stats(o){const n=o.filter(p=>p.num&&(p.num.ref==='sec'||p.num.ref==='flat')),L=[0,0,0,0,0,0];n.forEach(p=>L[p.num.lvl]++);const s=o.filter(p=>p.k==='l'&&p.b&&p.num&&p.num.ref==='sec').length;
  $('stats').textContent=n.length+' numbered paragraphs'+(s?' · '+s+' sections':'')+' · levels: '+L.map((c,i)=>c?'L'+(i+1)+'×'+c:'').filter(Boolean).join('  ')}
-function run(){const out=$('out'),sc=out.scrollTop;$('msg').textContent='';ACT=null;
+// AS ORIGINAL edits the uploaded Word package in place on export.
+const originalMode = (() => {
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const all = (el, name) => Array.from(el?.getElementsByTagNameNS(W, name) || []);
+  const ancestor = (el, name) => {
+    for (let p=el.parentElement;p;p=p.parentElement) if (p.namespaceURI===W && p.localName===name) return p;
+    return null;
+  };
+  const child = (el, name) => Array.from(el?.children || []).find(n => n.namespaceURI === W && n.localName === name);
+  const attr = (el, name = 'val') => el?.getAttributeNS(W, name) ?? null;
+  const byId = (el, tag, key) => new Map(all(el, tag).map(n => [attr(n, key), n]));
+  const active = () => $('mode').value === 'original';
+  const buttons = ['undo','u2','r2','reset','dl','dld','cr','cb'];
+  let file, pending, model, error, session = 0;
+  function source(f) {
+    session++;
+    file = f;
+    pending = model = error = null;
+  }
+  async function read(f) {
+    if (!f || !/\.docx$/i.test(f.name)) throw Error('AS ORIGINAL needs a .docx file. For a .doc or .rtf draft, save a copy as .docx first.');
+    const zip = await JSZip.loadAsync(f);
+    async function xml(name) {
+      const part = zip.file('word/' + name + '.xml');
+      if (!part) return null;
+      const d = new DOMParser().parseFromString(await part.async('string'), 'application/xml');
+      if (d.querySelector('parsererror')) throw Error('Invalid Word XML in ' + name);
+      return d;
+    }
+    const [doc, numbering, styles, notes] = await Promise.all(['document','numbering','styles','footnotes'].map(xml));
+    if (!all(doc,'body').length) throw Error('This Word document format is unsupported.');
+    return {doc, nums:byId(numbering,'num','numId'), abstracts:byId(numbering,'abstractNum','abstractNumId'),
+      styles:byId(styles,'style','styleId'), notes:byId(notes,'footnote','id'), edits:new Map(), undo:[], redo:[]};
+  }
+  function history() {
+    for (const id of ['undo','u2']) $(id).disabled = !model?.undo.length;
+    $('r2').disabled = !model?.redo.length;
+    $('reset').disabled = !model?.edits.size;
+  }
+  function change(node, value, original) {
+    const before = model.edits.get(node) ?? original;
+    if (before === value) return;
+    model.undo.push({node,before,value,original});
+    if (model.undo.length > 12) model.undo.shift();
+    model.redo = [];
+    assign(node,value,original);
+  }
+  function assign(node,value,original) {
+    if (value === original) model.edits.delete(node);
+    else model.edits.set(node,value);
+    history();
+  }
+  function paragraph(p) {
+    const props = [child(p,'pPr')], seen = new Set();
+    let style = attr(child(props[0],'pStyle'));
+    while (style && !seen.has(style)) {
+      seen.add(style);
+      const s = model.styles.get(style);
+      props.push(child(s,'pPr'));
+      style = attr(child(s,'basedOn'));
+    }
+    const numValue = tag => props.map(pr => attr(child(child(pr,'numPr'),tag))).find(v => v !== null);
+    const id = numValue('numId'), num = model.nums.get(id);
+    const abs = model.abstracts.get(attr(child(num,'abstractNumId')));
+    const levels = byId(abs,'lvl','ilvl'), overrides = byId(num,'lvlOverride','ilvl');
+    const definition = i => child(overrides.get(String(i)),'lvl') || levels.get(String(i));
+    const styleLevel = [...levels].find(([,v]) => seen.has(attr(child(v,'pStyle'))));
+    const base = Number(numValue('ilvl') ?? styleLevel?.[0] ?? 0);
+    const left = pr => attr(child(pr,'ind'),'start') ?? attr(child(pr,'ind'),'left');
+    const indent = Number(props.map(left).find(v => v !== null) ?? 0);
+    return {id, numbered:!!num && id !== '0', base, indent, definition, overrides, left};
+  }
+  function format(n,fmt) {
+    if (['hindiNumbers','hindiCounting','decimal'].includes(fmt)) return fmt === 'hindiNumbers' ? dev(n) : String(n);
+    if (/^(upper|lower)Letter$/.test(fmt)) {
+      let t=''; for(let k=n;k>0;k=Math.floor((k-1)/26)) t=String.fromCharCode(65+(k-1)%26)+t;
+      return fmt==='upperLetter'?t:t.toLowerCase();
+    }
+    if (/^(upper|lower)Roman$/.test(fmt) && n>0 && n<4000) {
+      let t=''; for(const [v,s] of [[1000,'M'],[900,'CM'],[500,'D'],[400,'CD'],[100,'C'],[90,'XC'],[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']]) while(n>=v){t+=s;n-=v}
+      return fmt==='upperRoman'?t:t.toLowerCase();
+    }
+    return String(n);
+  }
+  function listLabel(info, level, counters) {
+    const {id,definition,overrides} = info;
+    if (!counters.has(id)) counters.set(id,[]);
+    const counts = counters.get(id);
+    const start = i => Number(attr(child(overrides.get(String(i)),'startOverride')) ?? attr(child(definition(i),'start')) ?? 1);
+    counts[level] = (counts[level] ?? start(level)-1)+1;
+    for(let j=level+1;j<counts.length;j++){
+      const restart = Number(attr(child(definition(j),'lvlRestart')) ?? j);
+      if(restart && level<restart) counts[j]=undefined;
+    }
+    const template = attr(child(definition(level),'lvlText')) ?? '%'+(level+1)+'.';
+    return template.replace(/%([1-9])/g,(_,digit)=>{
+      const i=Number(digit)-1;
+      return format(counts[i] ?? start(i),attr(child(definition(i),'numFmt')));
+    });
+  }
+  function draw() {
+    const out=$('out'), scroll=out.scrollTop;
+    out.replaceChildren(); $('chk').replaceChildren(); $('stats').textContent='';
+    $('msg').textContent=error || '';
+    buttons.forEach(id=>$(id).disabled=true);
+    if (!model) {
+      out.textContent=file ? (error || 'Reading original document…') : 'Upload a .docx file to preview its original paragraphs.';
+      return;
+    }
+    const counters=new Map(), rows=document.createDocumentFragment(), usedNotes=new Set();
+    for(const p of all(model.doc,'p')){
+      const row=document.createElement('div'), info=paragraph(p);
+      row.className='ed'; row.style.whiteSpace='pre-wrap'; row.style.minHeight='1em';
+      const base=info.numbered?info.base:info.indent;
+      const value=model.edits.get(p) ?? base;
+      const pr=child(p,'pPr'), levelPr=child(info.definition(value),'pPr');
+      const indent=info.numbered?Number((value===base?info.left(pr):null) ?? info.left(levelPr) ?? (value+1)*360):value;
+      row.style.marginInlineStart=(indent/20)+'pt';
+      const directInd=child(pr,'ind'), listInd=child(levelPr,'ind');
+      const hanging=attr(directInd,'hanging') ?? attr(listInd,'hanging');
+      const first=attr(directInd,'firstLine') ?? attr(listInd,'firstLine');
+      if(hanging!==null || first!==null)row.style.textIndent=((hanging!==null?-Number(hanging):Number(first))/20)+'pt';
+      const align=attr(child(pr,'jc'));
+      if(align)row.style.textAlign=align==='both'?'justify':align;
+      if(info.numbered){
+        const label=listLabel(info,value,counters);
+        if($('shownum').checked) row.append(label+'\t');
+      }
+      for(const n of p.getElementsByTagName('*')){
+        if(n.namespaceURI!==W || ancestor(n,'p')!==p || ancestor(n,'del'))continue;
+        if(n.localName==='footnoteReference'){
+          const id=attr(n,'id'), sup=document.createElement('sup');
+          sup.textContent=id; sup.title=all(model.notes.get(id),'t').map(t=>t.textContent).join('');
+          usedNotes.add(id);row.append(sup);
+        } else if(n.localName==='tab' && n.parentNode.localName==='r')row.append('\t');
+        else if(['br','cr'].includes(n.localName))row.append(document.createElement('br'));
+        else if(n.localName==='t'){
+          const span=document.createElement('span'), rp=child(n.parentNode,'rPr');
+          span.contentEditable='plaintext-only'; span.spellcheck=false;
+          span.textContent=model.edits.get(n) ?? n.textContent;
+          span.style.minWidth='1px';span.style.display=span.textContent?'inline':'inline-block';
+          const on=tag=>child(rp,tag) && !['0','off','false','none'].includes(attr(child(rp,tag)));
+          if(on('b'))span.style.fontWeight='bold';
+          if(on('i'))span.style.fontStyle='italic';
+          if(on('u'))span.style.textDecoration='underline';
+          const color=attr(child(rp,'color'));if(/^[a-f\d]{6}$/i.test(color))span.style.color='#'+color;
+          span.onkeydown=e=>{if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();if(e.key==='Escape')span.textContent=model.edits.get(n)??n.textContent;span.blur()}};
+          span.onpaste=e=>{e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain').replace(/[\r\n]+/g,' '))};
+          span.onblur=()=>change(n,span.textContent,n.textContent);
+          row.append(span);
+        }
+      }
+      const ctl=document.createElement('span');ctl.className='ctl';
+      for(const [label,delta,title] of [['◀',-1,'Promote'],['▶',1,'Demote']]){
+        const b=document.createElement('button'); b.textContent=label;b.title=title;
+        const next=info.numbered?value+delta:Math.max(0,value+delta*360);
+        b.disabled=next===value || (info.numbered && (next<0 || next>8 || !info.definition(next)));
+        b.onclick=()=>{change(p,next,base);draw()};ctl.append(b);
+      }
+      row.append(ctl);rows.append(row);
+    }
+    if(usedNotes.size){
+      rows.append(document.createElement('hr'));
+      for(const id of usedNotes){
+        const note=document.createElement('div');
+        note.textContent=id+'  '+all(model.notes.get(id),'p').map(p=>all(p,'t').map(t=>t.textContent).join('')).join('\n');
+        rows.append(note);
+      }
+    }
+    out.append(rows);out.scrollTop=scroll;$('dl').disabled=false;history();
+  }
+  function runView(){
+    if(!active())return false;
+    if(file && !pending){
+      const token=session;
+      pending=read(file).then(m=>{if(token===session)model=m}).catch(e=>{if(token===session)error=e.message}).finally(()=>{if(token===session && active())draw()});
+    }
+    draw();return true;
+  }
+  function ensure(el,tag,before){
+    let n=child(el,tag);
+    if(!n){n=el.ownerDocument.createElementNS(W,'w:'+tag);el.insertBefore(n,Array.from(el.children).find(c=>before.includes(c.localName))||null)}
+    return n;
+  }
+  async function download(){
+    const name=file.name.replace(/\.docx$/i,'')+'-edited.docx';
+    if(!model.edits.size){save(file,name);return}
+    const copy=model.doc.cloneNode(true), pendingEdits=new Map(model.edits);
+    for(const tag of ['t','p']){
+      const originals=all(model.doc,tag), clones=all(copy,tag);
+      originals.forEach((n,i)=>{
+        if(!pendingEdits.has(n))return;
+        const target=clones[i],value=pendingEdits.get(n);
+        if(tag==='t'){target.textContent=value;if(/^\s|\s$/.test(value))target.setAttributeNS('http://www.w3.org/XML/1998/namespace','xml:space','preserve');return}
+        const pr=ensure(target,'pPr',Array.from(target.children,x=>x.localName));
+        if(paragraph(n).numbered){
+          const num=ensure(pr,'numPr','suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange'.split(' '));
+          ensure(num,'ilvl',['numId','numberingChange','ins']).setAttributeNS(W,'w:val',String(value));
+          // An explicit paragraph indent overrides the list level in Word.
+          const ind=child(pr,'ind');
+          if(ind)for(const k of ['left','start','leftChars','startChars','hanging','firstLine','hangingChars','firstLineChars'])ind.removeAttributeNS(W,k);
+        }else{
+          const ind=ensure(pr,'ind','contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange'.split(' '));
+          ind.removeAttributeNS(W,'leftChars');ind.removeAttributeNS(W,'startChars');
+          ind.setAttributeNS(W,attr(ind,'start')!==null?'w:start':'w:left',String(value));
+        }
+      });
+    }
+    const zip=await JSZip.loadAsync(file);
+    zip.file('word/document.xml',new XMLSerializer().serializeToString(copy));
+    save(await zip.generateAsync({type:'blob',compression:'DEFLATE',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),name);
+  }
+  document.addEventListener('click',e=>{
+    if(!active())return;
+    const id=e.target.closest('button')?.id;
+    if(!['dl','undo','u2','r2','reset'].includes(id))return;
+    e.stopImmediatePropagation();
+    if(!model)return;
+    if(id==='dl'){download().catch(e=>$('msg').textContent=e.message);return}
+    if(id==='reset'){model.edits.clear();model.redo=[];model.undo=[]}
+    else {
+      const redo=id==='r2', from=redo?model.redo:model.undo, to=redo?model.undo:model.redo, op=from.pop();
+      if(op){assign(op.node,redo?op.value:op.before,op.original);to.push(op)}
+    }
+    draw();
+  },true);
+  return {source,runView};
+})();
+
+function run(){
+ const orig=$('mode').value==='original';
+ document.querySelector('.ph > .note').hidden=orig;
+ document.querySelector('footer.note').hidden=orig;
+ $('origHint').hidden=!orig;
+ if(originalMode.runView())return;
+ $('cr').disabled=$('cb').disabled=false;
+ const out=$('out'),sc=out.scrollTop;$('msg').textContent='';ACT=null;
  if(!LN.length){out.innerHTML='<div class="empty"><b>No file loaded yet.</b><br>Drop a judgment draft above, choose a file, or try an example.</div>';$('stats').textContent='';$('chk').innerHTML='';$('dl').disabled=$('dld').disabled=true;updBtn();return}
  try{const m=parse(LN.join('\n'),$('mode').value);ops=plan(m);applyPaint(ops);preview(ops);out.scrollTop=sc;stats(ops);$('chk').innerHTML=check(m,ops).map(w=>'<li>'+esc(w)+'</li>').join('');$('dl').disabled=$('dld').disabled=false}
  catch(e){$('msg').textContent=e.message;$('stats').textContent='';$('chk').innerHTML='';$('dl').disabled=$('dld').disabled=true;out.innerHTML=''}
@@ -420,7 +657,7 @@ async function idbSave(f){const d=await idb(),all=await idbAll(),tx=d.transactio
  all.filter(x=>!same(x)).sort((a,b)=>b.t-a.t).slice(4).forEach(x=>s.delete(x.id));await new Promise(r=>{tx.oncomplete=r;tx.onerror=r})}
 function showRecent(){const r=$('rec');r.replaceChildren();const o0=document.createElement('option');o0.value='';o0.textContent=RECENT.length?'Recent files ('+RECENT.length+')':'Recent files (none)';r.appendChild(o0);
  RECENT.forEach((f,i)=>{const o=document.createElement('option');o.value=i;o.textContent=f.name;r.appendChild(o)});r.value=''}
-async function loadFile(f){$('msg').textContent='';try{ORIG=f.name;setSource(await readAny(f));run();
+async function loadFile(f){$('msg').textContent='';try{const imported=await readAny(f);ORIG=f.name;originalMode.source(f);setSource(imported);run();
  const k=RECENT.findIndex(x=>x.name===f.name&&x.size===f.size&&x.lastModified===f.lastModified);if(k>=0)RECENT.splice(k,1);RECENT.unshift(f);RECENT.length=Math.min(RECENT.length,5);showRecent();
  try{await idbSave(f)}catch(e){}}catch(er){$('msg').textContent=er.message}}
 $('f').onchange=async e=>{const f=e.target.files[0];if(!f)return;await loadFile(f);e.target.value=''};
@@ -441,7 +678,7 @@ SETK.forEach(k=>$(k).onchange=()=>{saveSet();run()});$('shownum').onchange=()=>{
 $('cr').onclick=()=>colorSelection('FF0000');$('cb').onclick=()=>colorSelection(null);['cr','cb'].forEach(i=>$(i).addEventListener('mousedown',e=>e.preventDefault()));
 $('dl').onclick=async()=>save(await build(ops),outName(ops,'docx'));
 $('dld').onclick=()=>save(new Blob([mkRtf(ops)],{type:'application/msword'}),outName(ops,'doc'));
-const ex=t=>{ORIG='';setSource(t);$('mode').value='auto';run()};
+const ex=t=>{originalMode.source(null);ORIG='';setSource(t);$('mode').value='auto';run()};
 const dz=$('drop');['dragenter','dragover'].forEach(v=>dz.addEventListener(v,e=>{e.preventDefault();dz.classList.add('on')}));['dragleave','drop'].forEach(v=>dz.addEventListener(v,e=>{e.preventDefault();dz.classList.remove('on')}));dz.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(f)loadFile(f)});
 $('e1').onclick=()=>ex(EX1);$('e2').onclick=()=>ex(EX2);
 const rawDoc=async t=>docx.Packer.toBlob(new docx.Document({sections:[{children:t.split('\n').map(l=>new docx.Paragraph({children:[new docx.TextRun({text:l,font:'Nirmala UI',size:26})]}))}]}));
