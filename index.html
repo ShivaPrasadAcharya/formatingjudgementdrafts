@@ -217,7 +217,7 @@ function parse(text,mode){
  const hd=L.slice(0,hEnd),top0=iTitle<0?[]:hd.slice(0,iTitle),iS=top0.findIndex(l=>/^[।॥|]*श्री[।॥|]*$/.test(key(l))),pre=iS>0?top0.slice(0,iS):[],top=iS>0?top0.slice(iS):top0,rest=iTitle<0?hd:hd.slice(iTitle+1);
  let iE=LP.findIndex((l,i)=>i>(all?hEnd-1:iT)&&/^\(.*\)$|^जिल्ला न्यायाधीश/.test(l));if(iE<0)iE=L.length;
  let iN=find(/^मस्यौदाअन्तिम|समीक्षाटिप्पणी/,iE);if(iN<0)iN=L.length;
- const lab='मुद्दा नम्बर|रजिष्ट्रेशन नम्बर|दायरी मिति|फैसला मिति|निर्णय नम्बर|मुद्दा(?=\\s*[–-])',fre=new RegExp('('+lab+')\\s*[–-]\\s*(.*?)(?=\\s+(?:'+lab+')\\s*[–-]|$)','g');
+ const fre=fieldPattern();
  const fields=[],pv=[],pd=[];let intro='',cur=[],side=null,pvL='',pdL='';
  for(const lf of rest){const l=pl(lf);let m;
   if(FLD.test(l)&&/[–-]/.test(l)){for(const q of l.matchAll(fre))fields.push(q[1]+'– '+q[2].trim());continue}
@@ -254,7 +254,7 @@ function plan(m){
  A('h','तपसिल',{b:1,u:1,ol:0});m.tap.forEach(t=>{const hm=pl(t).match(/^#\s*/);hm?A('j',cut(t,hm[0].length)):A('j',t,{...N('tap'),ol:1})})}
  m.close.forEach((t,i)=>/^\(.*\)$|^जिल्ला न्यायाधीश/.test(pl(t))?A('r',t):/^फैसला तयार/.test(pl(t))?A('l',t,{b:1,u:1,sp:1}):/^इति संवत्/.test(pl(t))?A('l',t,{sp:1}):A('l',t));
  if(m.note.length){A('pb','');A('h',m.note[0],{b:1,u:1,ol:0});m.note.slice(1).forEach(t=>A('j',t))}
- o.fparties=m.pv[0]&&m.pd[0]?shortP(m.pv[0])+' वि. '+shortP(m.pd[0]):shortP(m.pv[0]||m.pd[0]||'');const fv=k=>(m.fields.find(f=>f.startsWith(k+'–'))||'').replace(/^[^–]*–\s*/,'');const meta=nameFields(LN.map(pl).join('\n'));o.dn=fv('निर्णय नम्बर')||meta.dn;o.dt=fv('फैसला मिति')||meta.dt;o.cn=fv('मुद्दा')||meta.cn;o.fno=m.fields.find(f=>f.startsWith('मुद्दा नम्बर–'))||'';o.fname=m.fields.find(f=>f.startsWith('मुद्दा–'))||'';return o
+ o.fparties=m.pv[0]&&m.pd[0]?shortP(m.pv[0])+' वि. '+shortP(m.pd[0]):shortP(m.pv[0]||m.pd[0]||'');const fv=k=>(m.fields.find(f=>f.startsWith(k+'–'))||'').replace(/^[^–]*–\s*/,'');Object.assign(o,downloadFields(LN.map(pl).join('\n'),{dn:fv('निर्णय नम्बर'),dt:fv('फैसला मिति'),cn:fv('मुद्दा')}));o.fno=m.fields.find(f=>f.startsWith('मुद्दा नम्बर–'))||'';o.fname=m.fields.find(f=>f.startsWith('मुद्दा–'))||'';return o
 }
 function labels(o){const c={};return o.map(p=>{if(!p.num)return'';const r=p.num.ref,l=p.num.lvl;c[r]=c[r]||[0,0,0,0,0,0];c[r][l]++;for(let k=l+1;k<6;k++)c[r][k]=0;return l?c[r].slice(0,l+1).map(dev).join('.'):dev(c[r][0])+'.'})}
 function formattingRow(p){
@@ -304,15 +304,33 @@ function preview(o){const lb=labels(o),eds=o.map((p,i)=>p.ed&&p.k==='j'?i:-1);$(
   const lv=p.num&&(p.num.ref==='sec'||p.num.ref==='flat')?p.num.lvl+1:0,d=p.ed?`data-ln="${p.ln}" data-cnt="${p.cnt||1}" data-lv="${lv}"`:'',
   tx=segs(p.t).map(g=>(g.b?'<b>':'')+(g.u?'<u>':'')+(g.i?'<i>':'')+(g.c||g.h?`<span style="${g.c?'color:#'+g.c+';':''}${g.h?'background:#'+hlHex(g.h)+';':''}">${esc(g.s)}</span>`:esc(g.s))+(g.i?'</i>':'')+(g.u?'</u>':'')+(g.b?'</b>':'')).join('');
   const bt=(a,t,ti,on)=>on?`<button ${d} data-a="${a}" title="${ti}">${t}</button>`:'',canM=p.ed&&p.k==='j'&&eds.slice(0,i).some(j=>j>=0),canS=p.ed&&p.k==='j';
-  const firstRow=p.ed?'<span class="tool-row">'+bt('up','◀','Promote: move to a higher level',lv>1)+bt('dn','▶','Demote: move to a lower level',lv>=1&&lv<6)+bt('nn','#','Numbering on / off for this paragraph',p.k==='j')+bt('eq','=','Match previous paragraph numbering level',p.k==='j'&&i>0)+bt('mg','⇡','Merge into the previous paragraph',canM)+bt('sp','✂','Split this paragraph at the cursor (click in the text first to place the cursor)',canS)+bt('cr','<span class="sw r"></span>','Colour the selected text red (select text first)',1)+bt('cb','<span class="sw k"></span>','Colour the selected text black (select text first)',1)+bt('ed','✎','Edit the text (or double-click it)',1)+'</span>':'';
+  const firstRow=p.ed?'<span class="tool-row">'+bt('up','◀','Promote: move to a higher level',lv>1)+bt('dn','▶','Demote: move to a lower level',lv>=1&&lv<6)+bt('nn','#','Numbering on / off for this paragraph',p.k==='j')+bt('eq','=','Continue previous numbering at the same level',p.k==='j'&&i>0)+bt('mg','⇡','Merge into the previous paragraph',canM)+bt('sp','✂','Split this paragraph at the cursor (click in the text first to place the cursor)',canS)+bt('cr','<span class="sw r"></span>','Colour the selected text red (select text first)',1)+bt('cb','<span class="sw k"></span>','Colour the selected text black (select text first)',1)+bt('ed','✎','Edit the text (or double-click it)',1)+'</span>':'';
   const ctl='<span class="ctl original-tools">'+firstRow+formattingRow(p)+'</span>';
   return `<div class="${{c:'c',h:'c',r:'r',j:'j',l:''}[p.k]} ${p.b?'b':''} ${p.u?'u':''} ${p.num?'i':''} ed" data-oi="${i}"${p.num?` style="margin-left:${p.num.lvl*1.6}em"`:''}>${p.num&&$('shownum').checked?`<span class="n">${lb[i]}</span>`:''}${tabCount(p)?'<span style="white-space:pre">'+'\t'.repeat(tabCount(p))+'</span>':''}<span class="tx" ${d}>${tx}</span>${ctl}</div>`}).join('')+`<hr><div class="note">Footer: ${[o.fparties,o.fno,o.fname,'पृष्ठ ०/०'].filter(Boolean).map(esc).join('&emsp;&emsp;')}</div>`}
 // Download metadata is optional and never decides the document structure.
+function fieldPattern(){
+ const lab='मुद्दा नम्बर|रजिष्ट्रेशन नम्बर|दायरी मिति|फैसला मिति|निर्णय नम्बर|मुद्दा(?=\\s*[–-])';
+ return new RegExp('('+lab+')\\s*[–-]\\s*(.*?)(?=\\s+(?:'+lab+')\\s*[–-]|$)','g');
+}
 function nameFields(text){
- const dn=text.match(/निर्णय\s*(?:नम्बर|नंबर|नं\.?)\s*[-–—:ः]?\s*([०-९0-9]+)/)?.[1];
- const dt=text.match(/फैसला\s*मिति\s*[-–—:ः]?\s*([०-९0-9]{4}(?:\s*[।./-]\s*[०-९0-9]{1,2}\s*[।./-]\s*[०-९0-9]{1,2}|[०-९0-9]{4}))/)?.[1];
- const cn=text.match(/मुद्दा[ \t]*[-–—:ः][ \t]*([^\r\n\t]+?)(?=\s+(?:निर्णय|फैसला|दायरी|रजिष्ट्रेशन|मुद्दा)\s*(?:नम्बर|मिति|नं)|[\r\n\t]|$)/)?.[1];
+ const normalized=text.normalize('NFC').replace(/[\u200b\uFEFF]/g,'').replace(/[ \t\u00a0]+/g,' ');
+ const dn=normalized.match(/निर्णय\s*(?:नम्बर|नंबर|नं\.?)\s*[-–—:ः.]*\s*([०-९0-9]+)/)?.[1];
+ const dt=normalized.match(/फैसला\s*मिति\s*[-–—:ः.]*\s*([०-९0-9]{4}(?:\s*[।॥./–-]\s*[०-९0-9]{1,2}\s*[।॥./–-]\s*[०-९0-9]{1,2}|[०-९0-9]{4}))/)?.[1];
+ const cn=normalized.match(/मुद्दा\s*[-–—:ः]+\s*([^\r\n]+?)(?=\s+(?:(?:कसूर ठहर |सजाय निर्धारण )?निर्णय|फैसला|दायरी|रजिष्ट्रेशन|मुद्दा)\s*(?:नम्बर|मिति|नं)|[\r\n]|$)/)?.[1]?.trim();
  return {dn,dt,cn};
+}
+function downloadFields(text,fallback={}){
+ const meta=nameFields(text);
+ // Reuse Auto-detect's field boundaries even when the document has no section headings.
+ const fields={};
+ for(const line of text.split(/\r?\n/)){
+   const cleaned=norm(pl(line)).trim();
+   if(!/^(मुद्दा|रजिष्ट्रेशन|दायरी|फैसला|निर्णय)/.test(cleaned))continue;
+   for(const q of cleaned.matchAll(fieldPattern()))if(!fields[q[1]])fields[q[1]]=q[2].trim();
+ }
+ return {dn:fields['निर्णय नम्बर']||meta.dn||fallback.dn,
+         dt:fields['फैसला मिति']||meta.dt||fallback.dt,
+         cn:fields['मुद्दा']||meta.cn||fallback.cn};
 }
 function outName(o,ext){const L=s=>ND(s||''),n=(L(o.dn).match(/\d+/)||[])[0],d=L(o.dt).split(/\D+/).filter(Boolean),c=(o.cn||'').replace(/[\\/:*?"<>|\u0000-\u001f]/g,' ').replace(/\s+/g,' ').replace(/[\s।.–-]+$/,'').trim().slice(0,80);
  const dt=d.length>=3&&d[0].length===4?d[0]+d[1].padStart(2,'0')+d[2].padStart(2,'0'):d.length===1&&/^\d{8}$/.test(d[0])?d[0]:'';
@@ -436,13 +454,42 @@ const originalMode = (() => {
   const afterNum='suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange'.split(' ');
   function numProps(p){return ensure(pProps(p),'numPr',afterNum)}
   const similar=()=>$('mode').value==='similar';
-  const paragraphText=p=>all(p,'t').filter(t=>ancestor(t,'p')===p&&!ancestor(t,'del')).map(t=>t.textContent).join('');
+  // Preserve run tabs when reading labels, but never treat a tab stop in pPr as text.
+  function textNodes(p){
+    return Array.from(p.getElementsByTagNameNS(W,'*')).filter(n=>
+      (n.localName==='t'||(n.localName==='tab'&&n.parentNode.localName==='r'))&&
+      ancestor(n,'p')===p&&!ancestor(n,'del'));
+  }
+  const paragraphText=p=>textNodes(p).map(n=>n.localName==='tab'?'\t':n.textContent).join('');
   function typed(p){
     if(!p||paragraph(p).numbered)return null;
-    const m=paragraphText(p).match(/^\s*(?:\(([०-९0-9]+)\)|([०-९0-9]+(?:\.[०-९0-9]+){0,8})[.)]|([०-९0-9]+(?:\.[०-९0-9]+){1,8}))(?=\s|$)\s*/);
+    const text=paragraphText(p).replace(/[\u200b\uFEFF]/g,' ');
+    const m=text.match(/^\s*(?:\(([०-९0-9]+(?:\.[०-९0-9]+){0,8})\)|([०-९0-9]+(?:\.[०-९0-9]+){0,8})[.)।](?![०-९0-9])|([०-९0-9]+(?:\.[०-९0-9]+){1,8})(?=\s|$)|([०-९0-9]+)(?=\t))\s*/);
     if(!m)return null;
-    const parts=ND(m[1]||m[2]||m[3]).split('.').map(Number);
+    const parts=ND(m[1]||m[2]||m[3]||m[4]).split('.').map(Number);
     return {parts,base:parts.length-1,length:m[0].length,latin:/[0-9]/.test(m[0])};
+  }
+  function stripPrefix(p,left){
+    for(const n of textNodes(p)){
+      if(!left)break;
+      if(n.localName==='tab'){n.remove();left--;continue}
+      const s=n.textContent;setText(n,s.slice(left));left=Math.max(0,left-s.length);
+    }
+  }
+  function referenceParagraph(p){
+    let q=previous(p);
+    while(q&&!paragraph(q).numbered&&!paragraphText(q).trim()&&!all(q,'drawing').length)q=previous(q);
+    return q;
+  }
+  function numberSpace(pr,depth,origin=depth*360){
+    const gap=720+depth*300,pos=Math.max(0,origin)+gap;
+    const tabs=ensure(pr,'tabs',afterNum.slice(afterNum.indexOf('tabs')+1));
+    for(const t of all(tabs,'tab'))if(attr(t)==='num'||Number(attr(t,'pos'))===pos)t.remove();
+    const tab=word(pr.ownerDocument,'tab');val(tab,'num');tab.setAttributeNS(W,'w:pos',String(pos));
+    tabs.insertBefore(tab,all(tabs,'tab').find(t=>Number(attr(t,'pos'))>pos)||null);
+    const ind=ensure(pr,'ind',afterNum.slice(afterNum.indexOf('ind')+1));
+    for(const k of ['start','leftChars','startChars','firstLine','firstLineChars','hangingChars'])ind.removeAttributeNS(W,k);
+    ind.setAttributeNS(W,'w:left',String(pos));ind.setAttributeNS(W,'w:hanging',String(gap));
   }
   function assignList(p,id,depth){
     const np=numProps(p);
@@ -463,29 +510,48 @@ const originalMode = (() => {
     const seed=typed(first),id=newList(),abs=model.abstracts.get(attr(child(model.nums.get(id),'abstractNumId')));
     all(abs,'lvl').forEach((lvl,i)=>{
       val(child(lvl,'start'),seed.parts[i]??1);
+      numberSpace(child(lvl,'pPr'),i);
       if(seed.latin)val(child(lvl,'numFmt'),'decimal');
     });
     let last=null;
     for(let q=first;q&&q.localName==='p';q=q.nextElementSibling){
       const mark=typed(q);if(!mark||(last&&!follows(last,mark)))break;
-      let left=mark.length;
-      for(const t of all(q,'t')){
-        if(!left)break;
-        if(ancestor(t,'p')!==q||ancestor(t,'del'))continue;
-        const s=t.textContent;setText(t,s.slice(left));left=Math.max(0,left-s.length);
-      }
+      stripPrefix(q,mark.length);
       assignList(q,id,mark.base);last=mark;
       if(child(child(q,'pPr'),'sectPr'))break;
     }
   }
+  function ensureTabSuffix(ref){
+    const level=ref.definition(ref.base);
+    if(!level||(attr(child(level,'suff'))??'tab')==='tab')return;
+    // Override just this list instance, keeping its counters and restart settings.
+    const num=model.nums.get(ref.id);
+    let ov=ref.overrides.get(String(ref.base));
+    if(!ov){
+      ov=word(num.ownerDocument,'lvlOverride');ov.setAttributeNS(W,'w:ilvl',String(ref.base));num.appendChild(ov);
+    }
+    const copy=child(ov,'lvl')||ov.appendChild(level.cloneNode(true));
+    val(ensure(copy,'suff',['lvlText','lvlPicBulletId','legacy','lvlJc','pPr','rPr']),'tab');
+  }
   function matchPrevious(p){
-    const prev=previous(p);if(!prev)return;
+    const prev=referenceParagraph(p);if(!prev)return;
     if(typed(prev))importTyped(prev);
-    if(typed(p))importTyped(p);
-    const ref=paragraph(prev),here=paragraph(p);
-    if(here.numbered&&ref.numbered&&here.id===ref.id&&here.base===ref.base)return;
-    if(ref.numbered)assignList(p,ref.id,ref.base);
-    else if(here.numbered)toggle(p);
+    const ref=paragraph(prev),here=paragraph(p),mark=typed(p);
+    if(!ref.numbered){
+      if(here.numbered)toggle(p);
+      else if(mark)stripPrefix(p,mark.length);
+      return;
+    }
+    // Continue the exact Word list instance, including its current counters and restarts.
+    if(mark)stripPrefix(p,mark.length);
+    else if(!here.numbered)stripPrefix(p,paragraphText(p).match(/^[ \t]*/)[0].length);
+    const direct=child(prev,'pPr'),basePr=child(ref.definition(ref.base),'pPr');
+    const left=ref.left(direct)??ref.left(basePr);
+    const hang=attr(child(direct,'ind'),'hanging')??attr(child(basePr,'ind'),'hanging');
+    const origin=left==null?ref.base*360:Number(left)-Number(hang||0);
+    ensureTabSuffix(ref);
+    assignList(p,ref.id,ref.base);
+    numberSpace(pProps(p),ref.base,origin);
   }
   function autoLevel(p,delta){
     if(typed(p))importTyped(p);
@@ -831,7 +897,13 @@ const originalMode = (() => {
       if(align)row.style.textAlign=align==='both'?'justify':align;
       if(info.numbered){
         const label=listLabel(info,value,counters);
-        if($('shownum').checked) row.append(label+'\t');
+        if($('shownum').checked){
+          const tag=document.createElement('span');
+          tag.textContent=label;
+          Object.assign(tag.style,{display:'inline-block',whiteSpace:'nowrap',textIndent:'0',
+            minWidth:Math.max(36+value*15,Number(hanging||0)/20)+'pt',paddingRight:'1.25em',boxSizing:'border-box'});
+          row.append(tag);
+        }else row.style.textIndent='0';
       }
       for(const n of p.getElementsByTagName('*')){
         if(n.namespaceURI!==W || ancestor(n,'p')!==p || ancestor(n,'del'))continue;
@@ -894,7 +966,7 @@ const originalMode = (() => {
         button(label,title,()=>mutate(()=>level(p,delta)),blocked);
       }
       button('#','Numbering on / off for this paragraph',()=>mutate(()=>toggle(p)));
-      button('=','Match previous paragraph numbering level',()=>mutate(()=>matchPrevious(p)),!previous(p));
+      button('=','Continue previous numbering at the same level',()=>mutate(()=>matchPrevious(p)),!referenceParagraph(p));
       button('⇡','Merge into the previous paragraph',()=>mutate(()=>merge(p)),!previous(p));
       button('✂','Split this paragraph at the cursor',()=>splitAt(p,row));
       button('','Colour selected text red',()=>colorSelection('FF0000',row),false,'r');
@@ -947,7 +1019,7 @@ const originalMode = (() => {
     const fields=all(model.doc,'p').map(p=>Array.from(p.getElementsByTagNameNS(W,'*'))
       .filter(n=>['t','tab','br'].includes(n.localName)&&ancestor(n,'p')===p&&!ancestor(n,'del'))
       .map(n=>n.localName==='t'?n.textContent:'\t').join('')).join('\n');
-    const name=outName(nameFields(fields),'docx');
+    const name=outName(downloadFields(fields,downloadFields(pl(raw))),'docx');
     const state=snapshot(),initial=model.initial;
     if(state.doc===initial.doc && state.numbering===initial.numbering){save(file,name);return}
     const zip=await JSZip.loadAsync(file);
