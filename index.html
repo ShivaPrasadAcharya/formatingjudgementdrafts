@@ -73,7 +73,7 @@ h2{font-size:12px;font-weight:600;margin:0;color:var(--mut);letter-spacing:.04em
 </section>
 <section class="panel">
  <div class="ph"><h2>Output preview</h2><label class="ck" title="Show the numbers as they will appear in the downloaded file"><input type="checkbox" id="shownum" checked> Show numbering in preview</label><span class="clr"><button type="button" id="u2" title="Undo the last change (up to 12)" disabled>↶ Undo</button><button type="button" id="r2" title="Redo the change you undid" disabled>↷ Redo</button></span><span class="clr" title="Select any text in the preview, then press a colour">Colour selected text <button type="button" id="cr" title="Colour the selected text red"><span class="sw r"></span></button><button type="button" id="cb" title="Colour the selected text black (default colour)"><span class="sw k"></span></button></span><span class="note"><b>Click inside a paragraph</b> to place the cursor and edit (Enter = done, Esc = cancel). Hover a paragraph: ◀ ▶ change its level · # numbering on/off · ⇡ merge up · ✂ split at the cursor · red / black squares colour the selected text · ✎ edit all (or double-click). Put <b>#</b> at the start of a line in your file for an unnumbered paragraph, <b>*</b> / <b>**</b> / <b>***</b> to set its level.</span></div>
- <p class="note" id="origHint" hidden><span id="relativeHint" hidden>Use # to toggle numbering, = to match the previous paragraph, and ◀ ▶ to change levels. No headings required. </span>Hover over a paragraph for its tools. Click in the text before splitting, or select text before choosing a colour. Use ✎ or double-click to edit. Word .docx inputs retain layout and footnotes. Other formats use imported text in Similar to Original.</p>
+ <p class="note" id="origHint" hidden><span id="relativeHint" hidden>Use # to toggle numbering, = to match the previous paragraph, and ◀ ▶ to change levels. Font, number font, size and hanging indents follow Auto-detect. No headings required. </span>Hover over a paragraph for its tools. Click in the text before splitting, or select text before choosing a colour. Use ✎ or double-click to edit. Word .docx inputs retain layout and footnotes. Other formats use imported text in Similar to Original.</p>
  <p class="stats" id="stats"></p><ul class="chk" id="chk"></ul>
  <div id="out"></div>
 </section>
@@ -481,8 +481,59 @@ const originalMode = (() => {
     while(q&&!paragraph(q).numbered&&!paragraphText(q).trim()&&!all(q,'drawing').length)q=previous(q);
     return q;
   }
-  function numberSpace(pr,depth,origin=depth*360){
-    const gap=720+depth*300,pos=Math.max(0,origin)+gap;
+  // Auto-detect defines six levels. Word can contain three more.
+  function listLayout(depth){
+    const i=Math.min(depth,HG.length-1);
+    return {gap:HG[i],left:LF[i]+(depth-i)*360};
+  }
+  function setTypeface(rp,font,halfPoints){
+    const fonts=ensure(rp,'rFonts',Array.from(rp.children,c=>c.localName).filter(k=>k!=='rStyle'));
+    for(const k of ['asciiTheme','hAnsiTheme','eastAsiaTheme','cstheme','csTheme'])fonts.removeAttributeNS(W,k);
+    for(const k of ['ascii','hAnsi','eastAsia','cs'])fonts.setAttributeNS(W,'w:'+k,font);
+    const after='highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath rPrChange'.split(' ');
+    val(ensure(rp,'sz',['szCs',...after]),halfPoints);
+    val(ensure(rp,'szCs',after),halfPoints);
+  }
+  function formatCopy(doc,numbering,settings){
+    for(const run of all(doc,'r')){
+      if(!child(run,'t')||ancestor(run,'del')||child(run,'sym'))continue;
+      const rp=ensure(run,'rPr',Array.from(run.children,c=>c.localName));
+      setTypeface(rp,settings.font,settings.size*2);
+    }
+    const nums=byId(numbering,'num','numId'),done=new Set();
+    const source=all(model.doc,'p');
+    all(doc,'p').forEach((p,i)=>{
+      const info=paragraph(source[i]);
+      if(!info.numbered)return;
+      const depth=info.base,level=info.definition(depth),num=nums.get(info.id);
+      if(!level||!num||['bullet','none'].includes(attr(child(level,'numFmt'))))return;
+      const {left,gap}=listLayout(depth);
+      numberSpace(pProps(p),depth,left-gap,gap);
+      const key=info.id+'-'+depth;
+      if(done.has(key))return;
+      done.add(key);
+      // Keep any startOverride and leave shared styles and other lists untouched.
+      let override=byId(num,'lvlOverride','ilvl').get(String(depth));
+      if(!override){
+        override=word(numbering,'lvlOverride');
+        override.setAttributeNS(W,'w:ilvl',String(depth));num.appendChild(override);
+      }
+      const copy=child(override,'lvl')||override.appendChild(numbering.importNode(level,true));
+      val(ensure(copy,'suff',['lvlText','lvlPicBulletId','legacy','lvlJc','pPr','rPr']),'tab');
+      val(ensure(copy,'lvlJc',['pPr','rPr']),'left');
+      numberSpace(ensure(copy,'pPr',['rPr']),depth,left-gap,gap);
+      setTypeface(ensure(copy,'rPr',[]),settings.nfont,settings.size*2);
+    });
+  }
+  function formattedSnapshot(){
+    const state=snapshot();
+    if(!similar())return state;
+    const doc=parseXml(state.doc),numbering=parseXml(state.numbering);
+    formatCopy(doc,numbering,{font:$('font').value,nfont:$('nfont').value,size:Number($('size').value)});
+    return {...state,doc:serialize(doc),numbering:serialize(numbering)};
+  }
+  function numberSpace(pr,depth,origin=depth*360,gap=720+depth*300){
+    const pos=Math.max(0,origin)+gap;
     const tabs=ensure(pr,'tabs',afterNum.slice(afterNum.indexOf('tabs')+1));
     for(const t of all(tabs,'tab'))if(attr(t)==='num'||Number(attr(t,'pos'))===pos)t.remove();
     const tab=word(pr.ownerDocument,'tab');val(tab,'num');tab.setAttributeNS(W,'w:pos',String(pos));
@@ -883,6 +934,10 @@ const originalMode = (() => {
     const counters=new Map(), rows=document.createDocumentFragment(), usedNotes=new Set();
     for(const p of all(model.doc,'p')){
       const row=document.createElement('div'), info=paragraph(p);
+      if(similar()){
+        row.style.fontFamily='"'+$('font').value+'","Nirmala UI",sans-serif';
+        row.style.fontSize=$('size').value+'pt';
+      }
       row.className='ed'; row.style.whiteSpace='pre-wrap'; row.style.minHeight='1em';
       const base=info.numbered?info.base:info.indent;
       const value=base;
@@ -897,11 +952,21 @@ const originalMode = (() => {
       if(align)row.style.textAlign=align==='both'?'justify':align;
       if(info.numbered){
         const label=listLabel(info,value,counters);
+        const layout=similar()&&info.definition(value)&&!['bullet','none'].includes(attr(child(info.definition(value),'numFmt')))?listLayout(value):null;
+        if(layout){
+          row.style.marginInlineStart=(layout.left/20)+'pt';
+          row.style.textIndent=(-layout.gap/20)+'pt';
+        }
         if($('shownum').checked){
           const tag=document.createElement('span');
           tag.textContent=label;
           Object.assign(tag.style,{display:'inline-block',whiteSpace:'nowrap',textIndent:'0',
             minWidth:Math.max(36+value*15,Number(hanging||0)/20)+'pt',paddingRight:'1.25em',boxSizing:'border-box'});
+          if(layout)Object.assign(tag.style,{
+            fontFamily:'"'+$('nfont').value+'","Nirmala UI",sans-serif',
+            fontSize:$('size').value+'pt',width:(layout.gap/20)+'pt',
+            minWidth:'0',paddingRight:'0',textAlign:'left'
+          });
           row.append(tag);
         }else row.style.textIndent='0';
       }
@@ -1020,7 +1085,7 @@ const originalMode = (() => {
       .filter(n=>['t','tab','br'].includes(n.localName)&&ancestor(n,'p')===p&&!ancestor(n,'del'))
       .map(n=>n.localName==='t'?n.textContent:'\t').join('')).join('\n');
     const name=outName(downloadFields(fields,downloadFields(pl(raw))),'docx');
-    const state=snapshot(),initial=model.initial;
+    const state=formattedSnapshot(),initial=model.initial;
     if(state.doc===initial.doc && state.numbering===initial.numbering){save(file,name);return}
     const zip=await JSZip.loadAsync(file);
     if(state.doc!==initial.doc)zip.file('word/document.xml',state.doc);
