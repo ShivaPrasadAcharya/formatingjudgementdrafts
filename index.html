@@ -59,7 +59,7 @@ h2{font-size:12px;font-weight:600;margin:0;color:var(--mut);letter-spacing:.04em
  <label class="drop" id="drop" for="f"><b>Drop a draft here</b> or click to choose a file<br><span class="note">.docx · .doc · .rtf · .txt</span><input type="file" id="f" class="vh" accept=".docx,.doc,.rtf,.txt"></label>
  <div class="controls">
   <div class="field w2"><label for="rec">Recent files</label><select id="rec"><option value="">Recent files (none)</option></select></div>
-  <div class="field w2"><label for="mode">Numbering</label><select id="mode"><option value="original">AS ORIGINAL</option><option value="auto" selected>Numbering: auto-detect</option><option value="sections">Sections: 1 / 1.1, 1.2 …</option><option value="flat">Paragraphs only: 1, 2, 3 … (section headings not numbered)</option><option value="all">Irrespective: continuous 1, 2, 3 … (no heading search)</option></select></div>
+  <div class="field w2"><label for="mode">Numbering</label><select id="mode"><option value="original">AS ORIGINAL</option><option value="similar">Similar to Original</option><option value="auto" selected>Numbering: auto-detect</option><option value="sections">Sections: 1 / 1.1, 1.2 …</option><option value="flat">Paragraphs only: 1, 2, 3 … (section headings not numbered)</option><option value="all">Irrespective: continuous 1, 2, 3 … (no heading search)</option></select></div>
   <div class="field"><label for="font">Font</label><select id="font"><option>Kalimati</option><option>Nirmala UI</option><option>Mangal</option><option>Arial Unicode MS</option></select></div>
   <div class="field"><label for="nfont">Number font</label><select id="nfont" title="Font for paragraph numbers"><option>Fontasy Himali</option><option>Kalimati</option><option>Nirmala UI</option><option>Mangal</option></select></div>
   <div class="field"><label for="size">Size</label><select id="size"><option value="13">13 pt</option><option value="11">11 pt</option><option value="12">12 pt</option><option value="14">14 pt</option><option value="16">16 pt</option></select></div>
@@ -73,7 +73,7 @@ h2{font-size:12px;font-weight:600;margin:0;color:var(--mut);letter-spacing:.04em
 </section>
 <section class="panel">
  <div class="ph"><h2>Output preview</h2><label class="ck" title="Show the numbers as they will appear in the downloaded file"><input type="checkbox" id="shownum" checked> Show numbering in preview</label><span class="clr"><button type="button" id="u2" title="Undo the last change (up to 12)" disabled>↶ Undo</button><button type="button" id="r2" title="Redo the change you undid" disabled>↷ Redo</button></span><span class="clr" title="Select any text in the preview, then press a colour">Colour selected text <button type="button" id="cr" title="Colour the selected text red"><span class="sw r"></span></button><button type="button" id="cb" title="Colour the selected text black (default colour)"><span class="sw k"></span></button></span><span class="note"><b>Click inside a paragraph</b> to place the cursor and edit (Enter = done, Esc = cancel). Hover a paragraph: ◀ ▶ change its level · # numbering on/off · ⇡ merge up · ✂ split at the cursor · red / black squares colour the selected text · ✎ edit all (or double-click). Put <b>#</b> at the start of a line in your file for an unnumbered paragraph, <b>*</b> / <b>**</b> / <b>***</b> to set its level.</span></div>
- <p class="note" id="origHint" hidden>Hover over a paragraph for its tools. Click in the text before splitting, or select text before choosing a colour. Use ✎ or double-click to edit. Download .docx preserves the original Word layout and footnotes.</p>
+ <p class="note" id="origHint" hidden><span id="relativeHint" hidden>Use # for the same level, ▶ for a subparagraph and ◀ to promote. A plain paragraph follows the preceding list. </span>Hover over a paragraph for its tools. Click in the text before splitting, or select text before choosing a colour. Use ✎ or double-click to edit. Download .docx preserves the original Word layout and footnotes.</p>
  <p class="stats" id="stats"></p><ul class="chk" id="chk"></ul>
  <div id="out"></div>
 </section>
@@ -195,6 +195,11 @@ function lvs(its,sec){let prev=0,seen=false;return its.map(it=>{if(it.t==='H'||i
  if(it.t==='h'){seen=true;if(sec)prev=1;return{...it,L:sec?1:0}}
  const L=it.explicit?Math.min(it.depth,prev+1):sec?(seen?Math.min(2,prev+1):1):1;if(L)prev=L;return{...it,L}})}
 function lines(text){return text.replace(/^\uFEFF/,'').split(/\r?\n/).map(s=>trimF(norm(s.replace(PRE,'$1 ........ $2$3')))).filter(l=>nz(l))}
+const decisionPattern=()=>/(?:(?:कसूर|कसुर)\s*ठहर(?:को)?\s*|सजाय\s*निर्धारण(?:को)?\s*)?निर्णय\s*(?:नम्बर|नंबर|नं\.?)\s*[:ः–—-]*\s*([०-९0-9]+(?:[./-][०-९0-9]+)*(?:\s*,\s*[०-९0-9]+(?:[./-][०-९0-9]+)*)*)/g;
+function decisionFooter(header){
+ const numbers=[...header.matchAll(decisionPattern())].flatMap(m=>m[1].split(/\s*,\s*/));
+ return numbers.length>=2?'निर्णय नम्बर– '+numbers.join(', '):'';
+}
 function parse(text,mode){
  const all=mode==='all';
  const L=lines(text),LP=L.map(pl);
@@ -202,7 +207,7 @@ function parse(text,mode){
  let iF=0,iH=0,iT=0;
  if(!all){iF=find(RF);iH=find(RH,iF+1);iT=find(RT,iH+1);
   if(iF<0||iH<0||iT<0)throw new Error('Could not find main headings: '+[iF<0&&'तथ्यगत बेहोरा/तथ्य खण्ड',iH<0&&'यस अदालतको ठहर/ठहर खण्ड',iT<0&&'तपसिल/तपसिल खण्ड'].filter(Boolean).join(', ')+'. Choose the "Irrespective" numbering option to number all paragraphs without these headings.')}
- const iTitle=LP.slice(0,all?30:iF).findIndex(l=>key(l)==='फैसला'),FLD=/^(मुद्दा|रजिष्ट्रेशन|दायरी|फैसला|निर्णय)/;
+ const iTitle=LP.slice(0,all?30:iF).findIndex(l=>key(l)==='फैसला'),FLD=/^(कसूर ठहर|कसुर ठहर|सजाय निर्धारण|मुद्दा|रजिष्ट्रेशन|दायरी|फैसला|निर्णय)/;
  let hEnd=iF;
  if(all){let j=iTitle<0?0:iTitle+1,inP=0,lb=-9;const addr=/बस्ने|निवासी|जिल्ला|गा\.?वि\.?स|नगरपालिका|वडा|रजिष्टर्ड|कार्यालय/;
   while(j<L.length){const l=LP[j];
@@ -217,9 +222,9 @@ function parse(text,mode){
  const hd=L.slice(0,hEnd),top0=iTitle<0?[]:hd.slice(0,iTitle),iS=top0.findIndex(l=>/^[।॥|]*श्री[।॥|]*$/.test(key(l))),pre=iS>0?top0.slice(0,iS):[],top=iS>0?top0.slice(iS):top0,rest=iTitle<0?hd:hd.slice(iTitle+1);
  let iE=LP.findIndex((l,i)=>i>(all?hEnd-1:iT)&&/^\(.*\)$|^जिल्ला न्यायाधीश/.test(l));if(iE<0)iE=L.length;
  let iN=find(/^मस्यौदाअन्तिम|समीक्षाटिप्पणी/,iE);if(iN<0)iN=L.length;
- const lab='मुद्दा नम्बर|रजिष्ट्रेशन नम्बर|दायरी मिति|फैसला मिति|निर्णय नम्बर|मुद्दा(?=\\s*[–-])',fre=new RegExp('('+lab+')\\s*[–-]\\s*(.*?)(?=\\s+(?:'+lab+')\\s*[–-]|$)','g');
+ const lab='मुद्दा नम्बर|रजिष्ट्रेशन नम्बर|दायरी मिति|फैसला मिति|कसूर ठहर निर्णय नम्बर|कसुर ठहर निर्णय नम्बर|सजाय निर्धारण निर्णय नम्बर|निर्णय नम्बर|मुद्दा(?=\\s*[–-])',fre=new RegExp('('+lab+')\\s*[–-]\\s*(.*?)(?=\\s+(?:'+lab+')\\s*[–-]|$)','g');
  const fields=[],pv=[],pd=[];let intro='',cur=[],side=null,pvL='',pdL='';
- for(const lf of rest){const l=pl(lf);let m;
+ for(const lf of rest){const l=pl(lf).replace(decisionPattern(),(full,n)=>full.slice(0,full.indexOf(n)).replace(/निर्णय\s*(?:नम्बर|नंबर|नं\.?).*$/,'निर्णय नम्बर– ')+n);let m;
   if(FLD.test(l)&&/[–-]/.test(l)){for(const q of l.matchAll(fre))fields.push(q[1]+'– '+q[2].trim());continue}
   if(m=l.match(ROLEL)){if(isR1(m[1])){side=pv;pvL=m[1]}else{side=pd;pdL=m[1]}continue}
   if(/^विरुद्ध$/.test(l))continue;
@@ -231,12 +236,12 @@ function parse(text,mode){
  const fs_=L.slice(iF+1,iH),hs_=L.slice(iH+1,iT);let H=mode==='sections'?1:mode==='auto'?2:0,facts=all?[]:items(fs_,H,false,iF+1),holds=all?[]:items(hs_,H,false,iH+1);
  const sec=mode==='sections'||(mode==='auto'&&[...facts,...holds].filter(i=>i.t==='h').length>=2);
  if(mode==='auto'&&!sec&&!all){facts=items(fs_,0,false,iF+1);holds=items(hs_,0,false,iH+1)}
- return{pre,extra:cur.filter(nz),top,fields,pv:fin(pv),pd:fin(pd),pvL,pdL,intro,facts,holds,sec,all,hasTitle:iTitle>=0,body:all?items(L.slice(hEnd,iE),0,true,hEnd):[],
+ return{decision:decisionFooter(LP.slice(0,hEnd).join('\n')),pre,extra:cur.filter(nz),top,fields,pv:fin(pv),pd:fin(pd),pvL,pdL,intro,facts,holds,sec,all,hasTitle:iTitle>=0,body:all?items(L.slice(hEnd,iE),0,true,hEnd):[],
   tap:all?[]:L.slice(iT+1,iE).flatMap(l=>l.split(/(?<=।[\uE001-\uE008\uE100-\uE2FF]*)\s+(?=[\uE001-\uE008\uE100-\uE2FF]*[०-९0-9]{1,2}[.)]\s)/)).map((l,i)=>{const hs=pl(l).match(/^\s*#\s*/);return hs?'# '+stripT(cut(l,hs[0].length),i):stripT(l,i)}).filter(l=>nz(l)&&pl(l).replace(/^\s*#\s*/,'').trim()),close:L.slice(iE,iN),note:L.slice(iN)}
 }
 function segs(t){const r=[],st=Z0();let cur='';const f=()=>{if(cur)r.push({s:cur,b:st.b,u:st.u,i:st.i,c:st.c===null?'':COL[st.c],h:st.h===null?'':HL[st.h]});cur=''};for(const ch of t){const q={...st};if(applyM(q,ch)){f();Object.assign(st,q)}else cur+=ch}f();return r}
 const shortP=x=>{const n=pName(x);return n.replace(/\(.*?\)/g,' ').replace(/^(श्रीमती|श्रीमान्|श्रीमान|सुश्री|श्री|डा\.|डा)\s+/,'').replace(/\s+/g,' ').replace(/[\s।,]+$/,'').trim()||n};
-function check(m,o){const w=[],need=['निर्णय नम्बर','फैसला मिति','मुद्दा नम्बर','मुद्दा'].filter(k=>!m.fields.some(f=>f.startsWith(k+'–')));
+function check(m,o){const w=[],need=['निर्णय नम्बर','फैसला मिति','मुद्दा नम्बर','मुद्दा'].filter(k=>!(k==='निर्णय नम्बर'&&m.decision)&&!m.fields.some(f=>f.startsWith(k+'–')));
  if(need.length)w.push('Not found in the header: '+need.join(', ')+'. The footer and the file name use fallbacks for these.');
  if(!m.pv.length||!m.pd.length)w.push('Party names not found for: '+[!m.pv.length&&'plaintiff side',!m.pd.length&&'opponent side'].filter(Boolean).join(' and ')+'.');
  if(!m.all&&!m.tap.length)w.push('No तपसिल items were found.');
@@ -254,7 +259,7 @@ function plan(m){
  A('h','तपसिल',{b:1,u:1,ol:0});m.tap.forEach(t=>{const hm=pl(t).match(/^#\s*/);hm?A('j',cut(t,hm[0].length)):A('j',t,{...N('tap'),ol:1})})}
  m.close.forEach((t,i)=>/^\(.*\)$|^जिल्ला न्यायाधीश/.test(pl(t))?A('r',t):/^फैसला तयार/.test(pl(t))?A('l',t,{b:1,u:1,sp:1}):/^इति संवत्/.test(pl(t))?A('l',t,{sp:1}):A('l',t));
  if(m.note.length){A('pb','');A('h',m.note[0],{b:1,u:1,ol:0});m.note.slice(1).forEach(t=>A('j',t))}
- o.fparties=m.pv[0]&&m.pd[0]?shortP(m.pv[0])+' वि. '+shortP(m.pd[0]):shortP(m.pv[0]||m.pd[0]||'');const fv=k=>(m.fields.find(f=>f.startsWith(k+'–'))||'').replace(/^[^–]*–\s*/,'');o.dn=fv('निर्णय नम्बर');o.dt=fv('फैसला मिति');o.cn=fv('मुद्दा');o.fno=m.fields.find(f=>f.startsWith('मुद्दा नम्बर–'))||'';o.fname=m.fields.find(f=>f.startsWith('मुद्दा–'))||'';return o
+ o.fparties=m.pv[0]&&m.pd[0]?shortP(m.pv[0])+' वि. '+shortP(m.pd[0]):shortP(m.pv[0]||m.pd[0]||'');const fv=k=>(m.fields.find(f=>f.startsWith(k+'–'))||'').replace(/^[^–]*–\s*/,'');o.decision=m.decision;o.dn=fv('निर्णय नम्बर')||m.decision;o.dt=fv('फैसला मिति');o.cn=fv('मुद्दा');o.fno=m.fields.find(f=>f.startsWith('मुद्दा नम्बर–'))||'';o.fname=m.fields.find(f=>f.startsWith('मुद्दा–'))||'';return o
 }
 function labels(o){const c={};return o.map(p=>{if(!p.num)return'';const r=p.num.ref,l=p.num.lvl;c[r]=c[r]||[0,0,0,0,0,0];c[r][l]++;for(let k=l+1;k<6;k++)c[r][k]=0;return l?c[r].slice(0,l+1).map(dev).join('.'):dev(c[r][0])+'.'})}
 function formattingRow(p){
@@ -311,7 +316,7 @@ function outName(o,ext){const L=s=>ND(s||''),n=(L(o.dn).match(/\d+/)||[])[0],d=L
  const dt=d.length>=3&&d[0].length===4?d[0]+d[1].padStart(2,'0')+d[2].padStart(2,'0'):d.length===1&&/^\d{8}$/.test(d[0])?d[0]:'';
  if(n&&dt&&c)return 'dn'+n+'.'+dt+'.'+c+'.'+ext;
  return (ORIG?ORIG.replace(/\.[^.]*$/,''):'judgment_structured')+'.'+ext}
-function fcols(o){const it=[o.fparties,o.fno,o.fname].filter(Boolean),w=it.map(t=>t.length+6);w.push(18);it.push('पृष्ठ');const S=w.reduce((a,b)=>a+b,0),ws=w.map(x=>Math.round(9616*x/S));ws[ws.length-1]+=9616-ws.reduce((a,b)=>a+b,0);return{items:it,widths:ws}}
+function fcols(o){const it=[o.fparties,o.fno,o.fname,o.decision].filter(Boolean),w=it.map(t=>t.length+6);w.push(18);it.push('पृष्ठ');const S=w.reduce((a,b)=>a+b,0),ws=w.map(x=>Math.round(9616*x/S));ws[ws.length-1]+=9616-ws.reduce((a,b)=>a+b,0);return{items:it,widths:ws}}
 async function build(o,name){
  const D=docx,F=$('font').value,FN=F,Z=$('size').value*2,NF=$('nfont').value,lvl=(l,t,left,hg=left)=>({level:l,format:'hindiNumbers',text:t,alignment:D.AlignmentType.LEFT,style:{paragraph:{indent:{left,hanging:hg}},run:{font:NF,size:Z}}});
  const cfg=['pv','pd','tap'].map(r=>({reference:r,levels:[lvl(0,'%1.',567)]}));
@@ -325,7 +330,7 @@ async function build(o,name){
   const st=ST(p),runs=segs(p.t).map(g=>{const B=!!(p.b||g.b),U=p.u||g.u;return new D.TextRun({text:g.s,font:FN,size:Z,sizeComplexScript:Z,bold:B,boldComplexScript:B,italics:!!g.i,italicsComplexScript:!!g.i,underline:U?{type:'single'}:undefined,color:g.c||undefined,...(g.h?hlOpt(g.h):{})})});
   return new D.Paragraph({style:st,children:[...(tabCount(p)?[new D.TextRun({children:Array.from({length:tabCount(p)},()=>new D.Tab()),font:FN})]:[]),...runs],alignment:al[p.k]||'left',keepNext:p.k==='h'||p.k==='l'&&p.b||undefined,
    outlineLevel:st?undefined:p.ol,spacing:SP,numbering:p.num&&!st?{reference:p.num.ref,level:p.num.lvl}:undefined})});
- const R=t=>new D.TextRun({text:t,font:FN,size:18,sizeComplexScript:18}),NB='\u00a0',fi=[o.fparties,(o.fno||'').replace(/ /g,NB),(o.fname||'').replace(/ /g,NB)].filter(Boolean);
+ const R=t=>new D.TextRun({text:t,font:FN,size:18,sizeComplexScript:18}),NB='\u00a0',fi=[o.fparties,o.decision,(o.fno||'').replace(/ /g,NB),(o.fname||'').replace(/ /g,NB)].filter(Boolean);
  const doc=new D.Document({numbering:{config:cfg},styles:{paragraphStyles:PSL},
   sections:[{properties:{page:{margin:{top:850,bottom:850,left:1440,right:850,header:340,footer:340}}},footers:{default:new D.Footer({children:[new D.Paragraph({alignment:'center',border:{top:{style:D.BorderStyle.SINGLE,size:4,space:4,color:'000000'}},spacing:{before:0,after:0},children:[...fi.map(t=>R(t+'   ')),new D.TextRun({children:['पृष्ठ'+NB,D.PageNumber.CURRENT,'/',D.PageNumber.TOTAL_PAGES],font:FN,size:18,sizeComplexScript:18})]})]})},children:kids}]});
 
@@ -350,7 +355,7 @@ const originalMode = (() => {
   const child = (el, name) => Array.from(el?.children || []).find(n => n.namespaceURI === W && n.localName === name);
   const attr = (el, name = 'val') => el?.getAttributeNS(W, name) ?? null;
   const byId = (el, tag, key) => new Map(all(el, tag).map(n => [attr(n, key), n]));
-  const active = () => $('mode').value === 'original';
+  const active = () => $('mode').value === 'original' || similar();
   const buttons = ['undo','u2','r2','reset','dl','dld','cr','cb'];
   let file, pending, model, error, session = 0;
   function source(f) {
@@ -359,7 +364,7 @@ const originalMode = (() => {
     pending = model = error = null;
   }
   async function read(f) {
-    if (!f || !/\.docx$/i.test(f.name)) throw Error('AS ORIGINAL needs a .docx file. For a .doc or .rtf draft, save a copy as .docx first.');
+    if (!f || !/\.docx$/i.test(f.name)) throw Error('Original layout editing needs a .docx file. For a .doc or .rtf draft, save a copy as .docx first.');
     const zip = await JSZip.loadAsync(f);
     async function xml(name) {
       const part = zip.file('word/' + name + '.xml');
@@ -413,7 +418,73 @@ const originalMode = (() => {
   function pProps(p){return ensure(p,'pPr',Array.from(p.children,c=>c.localName))}
   const afterNum='suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange'.split(' ');
   function numProps(p){return ensure(pProps(p),'numPr',afterNum)}
+  const similar=()=>$('mode').value==='similar';
+  const paragraphText=p=>all(p,'t').map(t=>t.textContent).join('');
+  function typed(p){
+    if(!p || paragraph(p).numbered)return null;
+    const match=paragraphText(p).match(/^\s*([०-९0-9]+(?:\.[०-९0-9]+){0,8})[.)]?(?:\s+|$)/);
+    if(!match || (!match[0].includes('.')&&!match[0].includes(')')))return null;
+    const parts=ND(match[1]).split('.').map(Number);
+    return {parts,base:parts.length-1,length:match[0].length,latin:/[0-9]/.test(match[1])};
+  }
+  function assignList(p,id,depth){
+    const np=numProps(p);
+    val(ensure(np,'ilvl',['numId','numberingChange','ins']),depth);
+    val(ensure(np,'numId',['numberingChange','ins']),id);
+    const ind=child(pProps(p),'ind');
+    if(ind)for(const k of ['left','start','leftChars','startChars','hanging','firstLine','hangingChars','firstLineChars'])ind.removeAttributeNS(W,k);
+    model.off.delete(p);
+  }
+  // Convert a contiguous manually numbered passage only when the user edits its levels.
+  function importTyped(p){
+    let first=p;
+    while(typed(previous(first)))first=previous(first);
+    const seed=typed(first),id=newList(),abs=model.abstracts.get(attr(child(model.nums.get(id),'abstractNumId')));
+    all(abs,'lvl').forEach((lvl,i)=>{
+      val(child(lvl,'start'),seed.parts[i]??1);
+      if(seed.latin)val(child(lvl,'numFmt'),'decimal');
+    });
+    for(let q=first;q&&q.localName==='p';q=q.nextElementSibling){
+      const mark=typed(q);if(!mark)break;
+      let left=mark.length;
+      for(const t of all(q,'t')){
+        if(!left)break;
+        const s=t.textContent;setText(t,s.slice(left));left=Math.max(0,left-s.length);
+      }
+      assignList(q,id,mark.base);
+      if(child(child(q,'pPr'),'sectPr'))break;
+    }
+  }
+  function relativeLevel(p,delta){
+    const prev=previous(p);
+    if(typed(prev))importTyped(prev);
+    else if(typed(p))importTyped(p);
+    const here=paragraph(p),prior=prev&&paragraph(prev);
+    const ref=prior?.numbered?prior:here;
+    const depth=here.numbered&&(!prior?.numbered||here.id===prior.id)?here.base+delta:prior?.numbered?Math.max(0,prior.base+delta):0;
+    if(depth<0||depth>8)return;
+    const id=ref.numbered?ref.id:newList();
+    if(ref.numbered && depth>0){
+      // Override only this list instance. Word's built-in lists may lack sublevels.
+      const num=model.nums.get(id);
+      for(let i=1;i<=depth;i++){
+        const old=ref.definition(i);
+        const pattern=Array.from({length:i+1},(_,k)=>'%'+(k+1)).join('.');
+        if(attr(child(old,'lvlText'))?.includes(pattern))continue;
+        let ov=ref.overrides.get(String(i));
+        if(!ov){ov=word(num.ownerDocument,'lvlOverride');ov.setAttributeNS(W,'w:ilvl',i);num.appendChild(ov)}
+        const lvl=ensure(ov,'lvl',[]);lvl.replaceChildren();lvl.setAttributeNS(W,'w:ilvl',i);
+        val(ensure(lvl,'start',[]),1);
+        val(ensure(lvl,'numFmt',[]),attr(child(ref.definition(0),'numFmt'))==='decimal'?'decimal':'hindiNumbers');
+        val(ensure(lvl,'lvlText',[]),pattern+'.');
+        const ind=ensure(ensure(lvl,'pPr',[]),'ind',[]);
+        ind.setAttributeNS(W,'w:left',360*(i+1));ind.setAttributeNS(W,'w:hanging',360);
+      }
+    }
+    assignList(p,id,depth);
+  }
   function level(p,delta){
+    if(similar())return relativeLevel(p,delta);
     const info=paragraph(p);
     if(info.numbered){
       const next=info.base+delta;if(!info.definition(next))return;
@@ -450,6 +521,11 @@ const originalMode = (() => {
     return nid;
   }
   function toggle(p){
+    if(similar()&&typed(p))importTyped(p);
+    if(similar()&&!paragraph(p).numbered&&!model.off.has(p)&&previous(p)){
+      const prev=previous(p);
+      if(typed(prev)||paragraph(prev).numbered)return relativeLevel(p,0);
+    }
     const info=paragraph(p),pr=pProps(p);
     if(info.numbered){
       model.off.set(p,serialize(child(pr,'numPr')));
@@ -779,7 +855,8 @@ const originalMode = (() => {
         b.disabled=disabled;b.onmousedown=e=>e.preventDefault();b.onclick=action;line.append(b);return b;
       }
       for(const [label,delta,title] of [['◀',-1,'Promote'],['▶',1,'Demote']]){
-        const blocked=info.numbered?!info.definition(value+delta):delta<0 && value<=0;
+        const depth=info.numbered?value:similar()?typed(p)?.base:null;
+        const blocked=similar()?(depth!=null?(depth+delta<0||depth+delta>8):delta>0&&previous(p)&&((typed(previous(p))||paragraph(previous(p))).base>=8)):info.numbered?!info.definition(value+delta):delta<0 && value<=0;
         button(label,title,()=>mutate(()=>level(p,delta)),blocked);
       }
       button('#','Numbering on / off for this paragraph',()=>mutate(()=>toggle(p)));
@@ -821,10 +898,61 @@ const originalMode = (() => {
     if(!n){n=el.ownerDocument.createElementNS(W,'w:'+tag);el.insertBefore(n,Array.from(el.children).find(c=>before.includes(c.localName))||null)}
     return n;
   }
+  async function updateFooters(zip,doc,line){
+    const path='word/_rels/document.xml.rels',ctPath='[Content_Types].xml';
+    const rel=zip.file(path)?parseXml(await zip.file(path).async('string')):parseXml('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>');
+    const R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const refs=all(doc,'footerReference');
+    const ids=new Set(refs.map(r=>r.getAttributeNS(R,'id')));
+    const targets=new Set();
+    for(const r of rel.documentElement.children){
+      if(ids.has(r.getAttribute('Id'))&&r.getAttribute('Type')===R+'/footer'){
+        const target=new URL(r.getAttribute('Target'),'https://package/word/document.xml').pathname.slice(1);
+        if(zip.file(target))targets.add(target);
+      }
+    }
+    if(!refs.some(r=>attr(r,'type')==='default')){
+      const body=all(doc,'body')[0],sect=all(body,'sectPr')[0]||ensure(body,'sectPr',[]);
+      let i=1;
+      while(zip.file('word/footer'+i+'.xml')||rel.querySelector('[Id="rIdFooter'+i+'"]'))i++;
+      const id='rIdFooter'+i,name='footer'+i+'.xml';
+      const ref=word(doc,'footerReference');ref.setAttributeNS(R,'r:id',id);ref.setAttributeNS(W,'w:type','default');
+      sect.insertBefore(ref,Array.from(sect.children).find(n=>!['headerReference','footerReference'].includes(n.localName))||null);
+      const r=rel.createElementNS(rel.documentElement.namespaceURI,'Relationship');
+      r.setAttribute('Type',R+'/footer');r.setAttribute('Id',id);r.setAttribute('Target',name);
+      rel.documentElement.appendChild(r);zip.file(path,serialize(rel));
+      const ct=parseXml(await zip.file(ctPath).async('string')),part=ct.createElementNS(ct.documentElement.namespaceURI,'Override');
+      part.setAttribute('PartName','/word/'+name);part.setAttribute('ContentType','application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml');
+      ct.documentElement.appendChild(part);zip.file(ctPath,serialize(ct));
+      zip.file('word/'+name,'<w:ftr xmlns:w="'+W+'"><w:p/></w:ftr>');targets.add('word/'+name);
+      zip.file('word/document.xml',serialize(doc));
+    }
+    for(const name of targets){
+      const footer=parseXml(await zip.file(name).async('string'));
+      const ps=all(footer,'p');
+      const p=ps.find(p=>decisionPattern().test(paragraphText(p)))||ps[0]||ensure(footer.documentElement,'p',[]);
+      const text=paragraphText(p),matches=[...text.matchAll(decisionPattern())];
+      if(matches.length){
+        for(const m of matches.reverse()){
+          let pos=0;
+          for(const t of all(p,'t')){
+            const s=t.textContent,end=pos+s.length;
+            if(end>m.index&&pos<m.index+m[0].length)
+              setText(t,s.slice(0,Math.max(0,m.index-pos))+(pos<=m.index&&m===matches.at(-1)?line:'')+s.slice(m.index+m[0].length-pos));
+            pos=end;
+          }
+        }
+      }else setText(ensure(p.appendChild(word(footer,'r')),'t',[]),(text?'   ':'')+line);
+      zip.file(name,serialize(footer));
+    }
+  }
   async function download(){
     const name=file.name.replace(/\.docx$/i,'')+'-edited.docx';
     const state=snapshot(),initial=model.initial;
-    if(state.doc===initial.doc && state.numbering===initial.numbering){save(file,name);return}
+    const doc=parseXml(state.doc);
+    const header=all(doc,'p').map(paragraphText).join('\n').split(/(?:^|\n)\s*तथ्य(?:गत\s*बेहोरा|\s*खण्ड)/)[0];
+    const line=similar()?decisionFooter(header):'';
+    if(!line&&state.doc===initial.doc && state.numbering===initial.numbering){save(file,name);return}
     const zip=await JSZip.loadAsync(file);
     if(state.doc!==initial.doc)zip.file('word/document.xml',state.doc);
     if(state.numbering!==initial.numbering){
@@ -851,6 +979,7 @@ const originalMode = (() => {
         }
       }
     }
+    if(line)await updateFooters(zip,doc,line);
     save(await zip.generateAsync({type:'blob',compression:'DEFLATE',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),name);
   }
   document.addEventListener('click',e=>{
@@ -873,7 +1002,8 @@ const originalMode = (() => {
 })();
 
 function run(){
- const orig=$('mode').value==='original';
+ const orig=['original','similar'].includes($('mode').value);
+ $('relativeHint').hidden=$('mode').value!=='similar';
  document.querySelector('.ph > .note').hidden=orig;
  document.querySelector('footer.note').hidden=orig;
  $('origHint').hidden=!orig;
@@ -1034,7 +1164,7 @@ function mkRtf(o){const R=['pv','pd','tap','flat','sec'],LS=Object.fromEntries(R
  const e=t=>[...t].map(ch=>{const c=ch.charCodeAt(0);return ch==='\\'||ch==='{'||ch==='}'?'\\'+ch:c>127?'\\u'+(c>32767?c-65536:c)+'?':ch}).join('');
  const hx=n=>n.toString(16).padStart(2,'0'),lvk=k=>{const t=k?[...Array(k+1)].map((_,i)=>"\\'"+hx(i)).join('.'):"\\'00.",len=k?2*k+1:2,nums=[...Array(k+1)].map((_,i)=>"\\'"+hx(2*i+1)).join('');return `\\listlevel\\levelnfc0\\levelnfcn0\\leveljc0\\leveljcn0\\levelfollow0\\levelstartat1\\levelspace0\\levelindent0{\\leveltext\\'${hx(len)}${t};}{\\levelnumbers${nums};}\\f1\\fs${$('size').value*2}\\fi-${HG[k]}\\li${LF[k]}`};
  const cl=[],ci=hx=>{let i=cl.indexOf(hx);if(i<0)i=cl.push(hx)-1;return i+1};o.forEach(p=>{if(p.t)segs(p.t).forEach(g=>{if(g.c)ci(g.c);if(g.h)ci(hlHex(g.h))})});
- const CT='{\\colortbl;'+cl.map(x=>`\\red${parseInt(x.slice(0,2),16)}\\green${parseInt(x.slice(2,4),16)}\\blue${parseInt(x.slice(4),16)};`).join('')+'}';const fi=[o.fparties,(o.fno||'').replace(/ /g,'\u00a0'),(o.fname||'').replace(/ /g,'\u00a0')].filter(Boolean),fb=fi.map(t=>e(t)+'   ').join('')+e('पृष्ठ\u00a0')+'{\\field{\\*\\fldinst PAGE \\\\* HINDIARABIC}{\\fldrslt 1}}/{\\field{\\*\\fldinst NUMPAGES \\\\* HINDIARABIC}{\\fldrslt 1}}';
+ const CT='{\\colortbl;'+cl.map(x=>`\\red${parseInt(x.slice(0,2),16)}\\green${parseInt(x.slice(2,4),16)}\\blue${parseInt(x.slice(4),16)};`).join('')+'}';const fi=[o.fparties,o.decision,(o.fno||'').replace(/ /g,'\u00a0'),(o.fname||'').replace(/ /g,'\u00a0')].filter(Boolean),fb=fi.map(t=>e(t)+'   ').join('')+e('पृष्ठ\u00a0')+'{\\field{\\*\\fldinst PAGE \\\\* HINDIARABIC}{\\fldrslt 1}}/{\\field{\\*\\fldinst NUMPAGES \\\\* HINDIARABIC}{\\fldrslt 1}}';
  let s='{\\rtf1\\ansi\\ansicpg1252\\uc1\\deff0{\\fonttbl{\\f0\\fnil\\fcharset0 '+$('font').value+';}{\\f1\\fnil\\fcharset0 '+$('nfont').value+';}}'+CT+'{\\*\\listtable'+R.map((r,i)=>`{\\list\\listtemplateid${100+i}\\listhybrid${[0,1,2,3,4,5].map(k=>'{'+lvk(k)+'}').join('')}{\\listname ;}\\listid${1000+i}}`).join('')+'}{\\*\\listoverridetable'+R.map((r,i)=>`{\\listoverride\\listid${1000+i}\\listoverridecount0\\ls${i+1}}`).join('')+'}\\viewkind1\\paperw11906\\paperh16838\\margl1440\\margr850\\margt850\\margb850\\headery340\\footery340\n{\\footer\\pard\\plain\\qc\\f0\\fs18\\brdrt\\brdrs\\brdrw10\\brsp60 '+fb+'\\par}\n';
  for(const p of o){if(p.k==='pb'){s+='\\pard\\page\\par\n';continue}
   s+='\\pard'+(p.ol!==undefined?'\\outlinelevel'+p.ol:'')+(p.num?`\\ls${LS[p.num.ref]}\\ilvl${p.num.lvl}\\fi-${HG[p.num.lvl]}\\li${LF[p.num.lvl]}`:'')+(al[p.k]||'\\ql')+`\\sb0\\sa0\\sl276\\slmult1\\f0\\fs${$('size').value*2} ${'\\tab '.repeat(tabCount(p))}${segs(p.t).map(g=>{const b=p.b||g.b,u=p.u||g.u;return(g.c?'\\cf'+ci(g.c):'')+(g.h?'\\highlight'+ci(hlHex(g.h)):'')+(b?'\\b':'')+(u?'\\ul':'')+(g.i?'\\i':'')+' '+e(g.s)+(b?'\\b0':'')+(u?'\\ulnone':'')+(g.i?'\\i0':'')+(g.c?'\\cf0':'')+(g.h?'\\highlight0':'')}).join('')}\\par\n`}
